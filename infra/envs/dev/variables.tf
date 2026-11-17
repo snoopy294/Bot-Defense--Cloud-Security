@@ -22,3 +22,9 @@ variable "state_kms_key_arn" {
     error_message = "Use the bootstrap state KMS key ARN in us-east-1."
   }
 }
+
+variable "github_oidc_sub_repo" {
+  description = "Repo portion of the GitHub OIDC sub claim if the repo uses immutable subjects ('owner@OWNER_ID/name@REPO_ID'; see `gh api repos/OWNER/REPO/actions/oidc/customization/sub`). Null uses github_repo."
+  type        = string
+  default     = null
+}

@@ -25,3 +25,9 @@ variable "permissions_boundary_arn" {
   type        = string
   default     = null
 }
+
+variable "github_sub_repo" {
+  description = "Repo portion of the OIDC sub claim when the repo uses GitHub immutable subjects, e.g. 'owner@OWNER_ID/name@REPO_ID'. Null uses github_repo."
+  type        = string
+  default     = null
+}

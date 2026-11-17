@@ -35,7 +35,7 @@ data "aws_iam_policy_document" "trust" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [for ref in var.allowed_refs : "repo:${var.github_repo}:${ref}"]
+      values   = [for ref in var.allowed_refs : "repo:${coalesce(var.github_sub_repo, var.github_repo)}:${ref}"]
     }
   }
 }

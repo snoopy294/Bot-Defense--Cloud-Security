@@ -1,5 +1,7 @@
 # Copy to terraform.tfvars and fill in. (terraform.tfvars is gitignored.)
 region             = "us-east-1"
 github_repo        = "OWNER/bot-defense-lab" # e.g. "liude/bot-defense-lab"
+# If the repo uses immutable OIDC subjects: owner@OWNER_ID/name@REPO_ID
+# github_oidc_sub_repo = "OWNER@123/bot-defense-lab@456"
 budget_alert_email = "liuderek078@gmail.com"
 state_kms_key_arn  = "arn:aws:kms:us-east-1:REPLACE_WITH_ACCOUNT_ID:key/REPLACE_WITH_KEY_ID" # bootstrap output state_kms_key_arn

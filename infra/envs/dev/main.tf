@@ -264,6 +264,7 @@ module "github_oidc" {
   source                   = "../../modules/iam-oidc"
   github_repo              = var.github_repo
   role_name                = local.deploy_role_name
+  github_sub_repo          = var.github_oidc_sub_repo
   permissions_policy_json  = data.aws_iam_policy_document.deploy.json
   permissions_boundary_arn = aws_iam_policy.boundary.arn
 }
