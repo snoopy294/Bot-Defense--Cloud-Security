@@ -4,9 +4,9 @@ on:
   workflow_call:
   push:
     branches: [main]
-    paths: ["infra/**", "app/**", "pokemon-monitor/**", "adversary/**", "detection/**", "scripts/**", "requirements-dev.*", ".github/workflows/**"]
+    paths: ["infra/**", "app/**", "pokemon-monitor/**", "adversary/**", "detection/**", "experiment/**", "scripts/**", "requirements-dev.*", ".github/workflows/**"]
   pull_request:
-    paths: ["infra/**", "app/**", "pokemon-monitor/**", "adversary/**", "detection/**", "scripts/**", "requirements-dev.*", ".github/workflows/**"]
+    paths: ["infra/**", "app/**", "pokemon-monitor/**", "adversary/**", "detection/**", "experiment/**", "scripts/**", "requirements-dev.*", ".github/workflows/**"]
 
 permissions:
   contents: read
