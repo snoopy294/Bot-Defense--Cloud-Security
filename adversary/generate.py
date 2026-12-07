@@ -7,11 +7,37 @@ import json
 import random
 import time
 import uuid
+from datetime import datetime, timezone
 from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, build_opener
+
+
+# Bot evasion ladder (cumulative). Levels change only timing, browsing mix and
+# cookie handling: never User-Agent, IP, proxies or other header spoofing.
+BOT_LEVELS: dict[int, dict] = {
+    0: {"pause": (0.05, 0.2), "browse_details": False, "cycle_cookies": False},
+    1: {"pause": (0.8, 2.5), "browse_details": False, "cycle_cookies": False},
+    2: {"pause": (0.8, 2.5), "browse_details": True, "cycle_cookies": False},
+    3: {"pause": (0.8, 2.5), "browse_details": True, "cycle_cookies": True},
+    4: {"pause": (5.0, 10.0), "browse_details": True, "cycle_cookies": True},
+}
+HUMAN_PAUSE = (0.8, 2.5)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_body(raw: bytes):
+    if len(raw) > 1_000_000:
+        return {}
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return {}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -41,10 +67,13 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
 def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
              fixture: bool = False, target: str = "", allow_host: str = "",
              acknowledged: bool = False, max_requests: int = 400, rate: float = 2,
-             timeout: float = 10, max_seconds: float = 300) -> dict:
+             timeout: float = 10, max_seconds: float = 300, bot_level: int = 0,
+             reservation_attempts: int = 5) -> dict:
     if not (2 <= runs <= 20 and 2 <= sessions <= 50 and 1 <= max_requests <= 2000
-            and 0 < rate <= 10 and 0 < timeout <= 30 and 0 < max_seconds <= 1800):
-        raise ValueError("invalid bounds: runs 2..20, sessions 2..50, requests 1..2000, rate (0,10], timeout (0,30], seconds (0,1800]")
+            and 0 < rate <= 10 and 0 < timeout <= 30 and 0 < max_seconds <= 1800
+            and 0 <= bot_level <= 4 and 1 <= reservation_attempts <= 20):
+        raise ValueError("invalid bounds: runs 2..20, sessions 2..50, requests 1..2000, rate (0,10], timeout (0,30], "
+                         "seconds (0,1800], bot level 0..4, reservation attempts 1..20")
     if not fixture:
         target = validate_target(target, allow_host, acknowledged)
     if output.exists() and any(output.iterdir()):
@@ -54,6 +83,8 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
     # Live run identity must not collide when the same seed is reused.
     experiment = f"fixture-{seed}" if fixture else str(uuid.uuid4())
     requests, labels = [], []
+    # Wall-clock bounds for Athena partition windows; None keeps fixtures byte-identical.
+    started_at = None if fixture else _utc_now()
     started, last_request = time.monotonic(), None
     logical_time = 0.0
     opener = build_opener(NoRedirect())
@@ -78,20 +109,21 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
                           headers={"Content-Type": "application/json", "User-Agent": "botdef-owned-lab/1.0",
                                    "X-Lab-Run-Id": run_id})
             before = time.monotonic()
-            status, body, request_id = 0, {}, None
+            status, body, request_id, cf_request_id = 0, {}, None, None
             try:
                 with opener.open(req, timeout=min(timeout, remaining)) as response:
                     status = response.status
                     request_id = response.headers.get("apigw-requestid") or response.headers.get("x-amzn-requestid")
-                    raw = response.read(1_000_001)
-                    if len(raw) <= 1_000_000:
-                        try:
-                            body = json.loads(raw)
-                        except (ValueError, UnicodeDecodeError):
-                            pass
+                    cf_request_id = response.headers.get("x-amz-cf-id")
+                    body = _parse_body(response.read(1_000_001))
             except HTTPError as exc:
                 status = exc.code
                 request_id = exc.headers.get("apigw-requestid") or exc.headers.get("x-amzn-requestid")
+                cf_request_id = exc.headers.get("x-amz-cf-id")
+                try:
+                    body = _parse_body(exc.read(1_000_001))
+                except OSError:
+                    body = {}
                 exc.close()
             except (URLError, TimeoutError, OSError):
                 pass
@@ -100,17 +132,26 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
         else:
             logical_time += delay
             timestamp, latency = logical_time, round(rng.uniform(15, 90), 3)
-            status, request_id = 200, f"synthetic-{len(requests)}"
+            status, request_id, cf_request_id = 200, f"synthetic-{len(requests)}", None
             body = [{"product_id": "fixture-product"}]
             if route == "/cart":
                 status, body = 201, {"reservation_id": "synthetic-reservation"}
             elif route == "/checkout":
                 status, body = (200, {"order_id": "synthetic-order"}) if rng.random() > .15 else (409, {})
+        error = body.get("error") if isinstance(body, dict) else None
         requests.append({"run_id": run_id, "actor_id": session_id, "method": method,
                          "route": route, "timestamp_seconds": round(timestamp, 6),
-                         "latency_ms": round(latency, 3), "status": status, "request_id": request_id})
+                         "latency_ms": round(latency, 3), "status": status, "request_id": request_id,
+                         "cf_request_id": cf_request_id,
+                         "error": error if isinstance(error, str) else None})
         return status, body
 
+    def reserved(cart) -> str | None:
+        if cart and cart[0] == 201 and isinstance(cart[1], dict) and cart[1].get("reservation_id"):
+            return cart[1]["reservation_id"]
+        return None
+
+    level = BOT_LEVELS[bot_level]
     for run in range(runs):
         run_id = f"{experiment}-run-{run}"
         for index in range(sessions):
@@ -121,29 +162,49 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
             sid = session_uuid(rng) if fixture else str(uuid.uuid4())
             opener = build_opener(NoRedirect(), HTTPCookieProcessor(CookieJar()))
             first = len(requests)
+            low, high = HUMAN_PAUSE if kind == "human" else level["pause"]
+
             def pause():
-                return rng.uniform(.8, 2.5) if kind == "human" else rng.uniform(.05, .2)
+                return rng.uniform(low, high)
             result = send(run_id, sid, "GET", "/products", None, pause())
             product_id = None
             if result and result[0] == 200 and isinstance(result[1], list) and result[1]:
                 product_id = result[1][0].get("product_id")
             # The only variable URL is from server data, encoded as one path segment.
             if product_id:
-                for _ in range(rng.randint(1, 3) if kind == "human" else rng.randint(5, 9)):
-                    route = f"/products/{quote(str(product_id), safe='')}" if kind == "human" else "/products"
-                    if send(run_id, sid, "GET", route, None, pause()) is None:
+                detail = f"/products/{quote(str(product_id), safe='')}"
+                if kind == "human" or level["browse_details"]:
+                    for _ in range(rng.randint(1, 3)):
+                        if send(run_id, sid, "GET", detail, None, pause()) is None:
+                            break
+                attempts = 1 if kind == "human" else reservation_attempts
+                for attempt in range(attempts):
+                    if stop_reason != "completed":
                         break
-                if stop_reason == "completed":
+                    if kind == "bot" and level["cycle_cookies"] and attempt > 0:
+                        # Drop every cookie: the next request gets a brand-new server session.
+                        opener = build_opener(NoRedirect(), HTTPCookieProcessor(CookieJar()))
+                        if send(run_id, sid, "GET", "/products", None, pause()) is None:
+                            break
                     cart = send(run_id, sid, "POST", "/cart", {"product_id": product_id}, pause())
-                    if cart and cart[0] == 201 and isinstance(cart[1], dict) and cart[1].get("reservation_id"):
-                        send(run_id, sid, "POST", "/checkout", {"reservation_id": cart[1]["reservation_id"]}, pause())
+                    if cart is None:
+                        break
+                    if cart[0] == 409 and isinstance(cart[1], dict) and cart[1].get("error") == "sold_out":
+                        break
+                    reservation_id = reserved(cart)
+                    if reservation_id and send(run_id, sid, "POST", "/checkout",
+                                               {"reservation_id": reservation_id}, pause()) is None:
+                        break
             if len(requests) > first:
-                labels.append({"run_id": run_id, "actor_id": sid, "label": kind,
-                               "scenario": "browse-shop" if kind == "human" else "rapid-poll-shop"})
+                strategy = "browse-shop" if kind == "human" else f"scalp-L{bot_level}"
+                labels.append({"run_id": run_id, "actor_id": sid, "label": kind, "strategy": strategy,
+                               "level": None if kind == "human" else bot_level, "scenario": strategy})
     write_jsonl(output / "requests.jsonl", requests)
     write_jsonl(output / "labels.jsonl", labels)
-    manifest = {"schema_version": 1, "synthetic": fixture, "experiment_id": experiment,
+    manifest = {"schema_version": 2, "synthetic": fixture, "experiment_id": experiment,
                 "seed": seed, "requested_runs": runs, "sessions_per_run": sessions,
+                "bot_level": bot_level, "reservation_attempts": reservation_attempts,
+                "started_at": started_at, "finished_at": None if fixture else _utc_now(),
                 "request_count": len(requests), "session_count": len(labels), "stop_reason": stop_reason,
                 "target": None if fixture else target,
                 "limits": {"requests": max_requests, "requests_per_second": rate,
@@ -168,6 +229,8 @@ def main():
     parser.add_argument("--rate", type=float, default=2)
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--max-seconds", type=float, default=300)
+    parser.add_argument("--bot-level", type=int, default=0, choices=sorted(BOT_LEVELS))
+    parser.add_argument("--reservation-attempts", type=int, default=5)
     args = vars(parser.parse_args())
     args["sessions"] = args.pop("sessions_per_run")
     args["acknowledged"] = args.pop("acknowledge_owned_target")
