@@ -77,3 +77,6 @@ Each phase is a self-contained, resume-worthy increment. See the plan file and `
 5. ML detection
 6. Detection engineering & automated response
 7. Writeup (threat model, detection report, resume bullets)
+
+The live before/after defense experiment (Phase 3 WAF and app controls against the Phase 4
+bot ladder, on the full dev stack) has its own [runbook](docs/experiment-runbook.md).
