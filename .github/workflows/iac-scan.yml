@@ -28,7 +28,7 @@ jobs:
         working-directory: app
       - run: python -m pytest -q
         working-directory: pokemon-monitor
-      - run: python -m pytest -q scripts/tests adversary/tests detection/tests
+      - run: python -m pytest -q scripts/tests adversary/tests detection/tests experiment/tests
 
   scan:
     runs-on: ubuntu-latest

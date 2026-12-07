@@ -16,7 +16,8 @@ def options(**kwargs):
 
 
 class Session:
-    def __init__(self, origin_status=403):
+    def __init__(self, origin_status=403, cf_id="cf-probe"):
+        self.cf_id = cf_id
         self.headers = {}
         self.cookies = []
         self.calls = []
@@ -39,7 +40,10 @@ class Session:
             body = {"reservation_id": "reservation"}
         elif url.endswith("/checkout"):
             body = {"order_id": "same-order"}
-        return SimpleNamespace(status_code=status, headers={"apigw-requestid": "probe-request"}, json=lambda: body)
+        headers = {"apigw-requestid": "probe-request"}
+        if self.cf_id:
+            headers["x-amz-cf-id"] = self.cf_id
+        return SimpleNamespace(status_code=status, headers=headers, json=lambda: body)
 
 
 class Athena:
@@ -91,6 +95,29 @@ def test_query_failure_does_not_claim_telemetry_success():
             return {"QueryExecution": {"Status": {"State": "FAILED"}}}
     with pytest.raises(RuntimeError, match="failed"):
         verify(options(), Session(), Failed())
+
+
+def test_verify_matches_waf_on_cloudfront_request_id():
+    athena = Athena()
+    verify(options(), Session(), athena)
+    waf = [q for q in athena.queries if "FROM waf_logs" in q]
+    assert len(waf) == 1
+    assert "httprequest.requestid = 'cf-probe'" in waf[0]
+    assert "httprequest.uri" not in waf[0]
+
+
+def test_verify_requires_cloudfront_request_id():
+    athena = Athena()
+    with pytest.raises(RuntimeError, match="CloudFront request ID"):
+        verify(options(), Session(cf_id=None), athena)
+    assert not athena.queries
+
+
+def test_verify_rejects_unsafe_cloudfront_request_id():
+    athena = Athena()
+    with pytest.raises(ValueError):
+        verify(options(), Session(cf_id="x' OR '1'='1"), athena)
+    assert not athena.queries
 
 
 def test_partition_filter_spans_midnight():

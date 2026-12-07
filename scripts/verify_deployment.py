@@ -9,14 +9,23 @@ import argparse
 import json
 import os
 import re
+import sys
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import boto3
 import requests
+
+if __package__ in (None, ""):
+    # Run as a file (python scripts/verify_deployment.py): make the repo root importable.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from experiment.athena import partition_filter, run_query, safe_ids  # noqa: E402
+
+__all__ = ["partition_filter", "query_count", "validate_endpoint", "verify"]
 
 
 def validate_endpoint(value: str) -> str:
@@ -27,30 +36,9 @@ def validate_endpoint(value: str) -> str:
     return value.rstrip("/")
 
 
-def partition_filter(start: datetime, end: datetime) -> str:
-    days = []
-    day = start.date()
-    while day <= end.date():
-        days.append(f"(year='{day:%Y}' AND month='{day:%m}' AND day='{day:%d}')")
-        day += timedelta(days=1)
-    return "(" + " OR ".join(days) + ")"
-
-
 def query_count(client, database, workgroup, query, deadline):
-    response = client.start_query_execution(
-        QueryString=query, QueryExecutionContext={"Database": database}, WorkGroup=workgroup)
-    query_id = response["QueryExecutionId"]
-    while time.monotonic() < deadline:
-        execution = client.get_query_execution(QueryExecutionId=query_id)["QueryExecution"]
-        status = execution["Status"]["State"]
-        if status == "SUCCEEDED":
-            rows = client.get_query_results(QueryExecutionId=query_id)["ResultSet"]["Rows"]
-            return int(rows[1]["Data"][0]["VarCharValue"])
-        if status in ("FAILED", "CANCELLED"):
-            raise RuntimeError(f"Athena query {query_id} {status.lower()}; inspect AWS for details")
-        time.sleep(min(1, max(0, deadline - time.monotonic())))
-    client.stop_query_execution(QueryExecutionId=query_id)
-    raise TimeoutError("Athena query exceeded verification deadline")
+    rows = run_query(client, database, workgroup, query, deadline)
+    return int(next(iter(rows[0].values())))
 
 
 def verify(args, session=None, athena=None):
@@ -110,6 +98,12 @@ def verify(args, session=None, athena=None):
     request_id = response.headers.get("apigw-requestid") or response.headers.get("x-amzn-requestid")
     if not request_id or not re.fullmatch(r"[A-Za-z0-9_+=/-]{1,256}", request_id):
         raise RuntimeError("probe response lacks a usable API Gateway request ID")
+    # The experiment joins WAF logs on httprequest.requestid, assumed equal to
+    # CloudFront's x-amz-cf-id. Matching on it here fails loudly if that's wrong.
+    cf_request_id = response.headers.get("x-amz-cf-id")
+    if not cf_request_id:
+        raise RuntimeError("probe response lacks a CloudFront request ID (x-amz-cf-id)")
+    cf_request_id = safe_ids([cf_request_id])[0]
     athena = athena or boto3.client("athena", region_name=args.region)
     deadline = time.monotonic() + args.timeout
     matches = {"app_logs": 0, "apigw_logs": 0, "waf_logs": 0}
@@ -118,7 +112,8 @@ def verify(args, session=None, athena=None):
         for table in matches:
             if matches[table]:
                 continue
-            predicate = f"httprequest.uri = '{path}'" if table == "waf_logs" else f"request_id = '{request_id}'"
+            predicate = (f"httprequest.requestid = '{cf_request_id}'" if table == "waf_logs"
+                         else f"request_id = '{request_id}'")
             matches[table] = query_count(athena, args.database, args.workgroup,
                 f"SELECT count(*) FROM {table} WHERE {partitions} AND {predicate}", deadline)
         if all(matches.values()):
