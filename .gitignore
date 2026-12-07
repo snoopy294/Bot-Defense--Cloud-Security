@@ -72,3 +72,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# ---- Live experiment outputs (raw log exports, joined datasets) ----
+experiment/results/
+experiment/raw/
