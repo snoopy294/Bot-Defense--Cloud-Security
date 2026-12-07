@@ -302,6 +302,9 @@ module "app" {
   environment              = "dev"
   permissions_boundary_arn = aws_iam_policy.boundary.arn
   origin_secret            = random_password.origin.result
+
+  max_reservations_per_session = var.max_reservations_per_session
+  min_session_age_seconds      = var.min_session_age_seconds
 }
 
 # ---------------------------------------------------------------------------

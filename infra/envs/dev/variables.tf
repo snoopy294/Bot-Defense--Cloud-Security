@@ -28,3 +28,25 @@ variable "github_oidc_sub_repo" {
   type        = string
   default     = null
 }
+
+variable "max_reservations_per_session" {
+  description = "Per-session cap on successful cart reservations; 0 disables it. Set per experiment condition (conditions/*.tfvars)."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.max_reservations_per_session >= 0 && var.max_reservations_per_session <= 100
+    error_message = "max_reservations_per_session must be between 0 and 100."
+  }
+}
+
+variable "min_session_age_seconds" {
+  description = "Minimum session age before POST /cart may reserve; 0 disables it. Set per experiment condition (conditions/*.tfvars)."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.min_session_age_seconds >= 0 && var.min_session_age_seconds <= 3600
+    error_message = "min_session_age_seconds must be between 0 and 3600."
+  }
+}
