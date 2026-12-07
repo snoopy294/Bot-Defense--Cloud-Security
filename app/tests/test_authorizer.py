@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import time
+import uuid
 
 from authorizer.handler import handler
 
@@ -53,3 +55,28 @@ def test_emits_structured_log_line_on_rejection(tables, capsys):
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert line["status"] == 401
     assert line["outcome"] == "invalid_session"
+
+
+def test_context_includes_session_created_at(tables):
+    before = int(time.time())
+    first = handler(_event(None), None)
+    created = int(first["context"]["session_created_at"])
+    assert before <= created <= int(time.time())
+    session_id = first["context"]["session_id"]
+    tables.Table("Sessions").update_item(
+        Key={"session_id": session_id},
+        UpdateExpression="SET created_at = :c",
+        ExpressionAttributeValues={":c": created - 100},
+    )
+    second = handler(_event(f"session_id={session_id}"), None)
+    assert second["context"]["is_new_session"] == "false"
+    assert second["context"]["session_created_at"] == str(created - 100)
+
+
+def test_forged_cookie_gets_fresh_session_timestamp(tables):
+    forged = str(uuid.uuid4())
+    result = handler(_event(f"session_id={forged}"), None)
+    assert result["isAuthorized"] is True
+    assert result["context"]["is_new_session"] == "true"
+    assert result["context"]["session_id"] != forged
+    assert abs(int(result["context"]["session_created_at"]) - time.time()) <= 2

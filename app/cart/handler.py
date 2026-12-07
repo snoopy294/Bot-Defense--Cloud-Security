@@ -14,6 +14,24 @@ from common.validation import endpoint, body_object, identifier
 RESERVATION_TTL_SECONDS = 300
 
 
+def _limits() -> tuple[int, int]:
+    """Per-session reservation cap and minimum session age; 0 means off."""
+    cap = int(os.environ.get("MAX_RESERVATIONS_PER_SESSION", "0"))
+    min_age = int(os.environ.get("MIN_SESSION_AGE_SECONDS", "0"))
+    if cap < 0 or min_age < 0:
+        raise ValueError("reservation limits must be >= 0")
+    return cap, min_age
+
+
+def _deny(status: int, error: str, *, start: float, session_id: str, product_id: str,
+          request_id: str | None) -> dict:
+    result = json_response(status, {"error": error})
+    log_request(route="POST /cart", method="POST", status=status, start_time=start,
+                session_id=session_id, product_id=product_id, outcome=error,
+                request_id=request_id)
+    return result
+
+
 def _products_table():
     return boto3.resource("dynamodb").Table(os.environ["PRODUCTS_TABLE"])
 
@@ -21,8 +39,16 @@ def _products_table():
 @endpoint
 def handler(event: dict, context) -> dict:
     start = time.time()
-    session_id = event["requestContext"]["authorizer"]["lambda"]["session_id"]
+    auth = event["requestContext"]["authorizer"]["lambda"]
+    session_id = auth["session_id"]
     request_id = event.get("requestContext", {}).get("requestId")
+    try:
+        cap, min_age = _limits()
+    except ValueError:
+        log_request(route="POST /cart", method="POST", status=500, start_time=start,
+                    session_id=session_id, product_id=None, outcome="misconfigured",
+                    request_id=request_id)
+        return json_response(500, {"error": "misconfigured"})
     product_id = identifier(body_object(event).get("product_id"))
     now = int(time.time())
 
@@ -43,9 +69,15 @@ def handler(event: dict, context) -> dict:
                     request_id=request_id)
         return result
 
+    if min_age > 0:
+        # A missing timestamp counts as age 0: fail closed.
+        created_at = int(auth.get("session_created_at", now))
+        if now - created_at < min_age:
+            return _deny(429, "session_too_new", start=start, session_id=session_id,
+                         product_id=product_id, request_id=request_id)
+
     reservation_id = str(uuid.uuid4())
-    try:
-        boto3.client("dynamodb").transact_write_items(TransactItems=[
+    transact_items = [
             {"Update": {
                 "TableName": os.environ["PRODUCTS_TABLE"],
                 "Key": {"product_id": {"S": product_id}},
@@ -60,15 +92,28 @@ def handler(event: dict, context) -> dict:
                          "status": {"S": "active"}},
                 "ConditionExpression": "attribute_not_exists(reservation_id)",
             }},
-        ])
+    ]
+    if cap > 0:
+        transact_items.append({"Update": {
+            "TableName": os.environ["SESSIONS_TABLE"],
+            "Key": {"session_id": {"S": session_id}},
+            "UpdateExpression": "SET reservation_count = if_not_exists(reservation_count, :zero) + :one",
+            "ConditionExpression": ("attribute_exists(session_id) AND "
+                                    "(attribute_not_exists(reservation_count) OR reservation_count < :cap)"),
+            "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}, ":cap": {"N": str(cap)}},
+        }})
+    try:
+        boto3.client("dynamodb").transact_write_items(TransactItems=transact_items)
     except ClientError as err:
+        if err.response["Error"]["Code"] != "TransactionCanceledException":
+            raise
         reasons = err.response.get("CancellationReasons", [])
-        if err.response["Error"]["Code"] == "TransactionCanceledException" and reasons and reasons[0].get("Code") == "ConditionalCheckFailed":
-            result = json_response(409, {"error": "sold_out"})
-            log_request(route="POST /cart", method="POST", status=409, start_time=start,
-                        session_id=session_id, product_id=product_id, outcome="sold_out",
-                        request_id=request_id)
-            return result
+        if reasons and reasons[0].get("Code") == "ConditionalCheckFailed":
+            return _deny(409, "sold_out", start=start, session_id=session_id,
+                         product_id=product_id, request_id=request_id)
+        if len(reasons) > 2 and reasons[2].get("Code") == "ConditionalCheckFailed":
+            return _deny(429, "reservation_limit", start=start, session_id=session_id,
+                         product_id=product_id, request_id=request_id)
         raise
 
     result = json_response(201, {"reservation_id": reservation_id})

@@ -66,7 +66,8 @@ def handler(event: dict, context) -> dict:
                         request_id=request_id)
             return {
                 "isAuthorized": True,
-                "context": {"session_id": session_id, "is_new_session": "false"},
+                "context": {"session_id": session_id, "is_new_session": "false",
+                            "session_created_at": str(int(existing["created_at"]))},
             }
 
     session_id = str(uuid.uuid4())
@@ -81,5 +82,6 @@ def handler(event: dict, context) -> dict:
                 request_id=request_id)
     return {
         "isAuthorized": True,
-        "context": {"session_id": session_id, "is_new_session": "true"},
+        "context": {"session_id": session_id, "is_new_session": "true",
+                    "session_created_at": str(now)},
     }
