@@ -53,7 +53,7 @@ infra/        Terraform — the cloud-security core
 app/          the "drop" target app (Lambda handlers: products, checkout)
 detection/    offline logistic regression and fixed-rule baseline
 adversary/    owned-target scripted browsing and polling generator
-docs/         threat model, architecture diagram, detection report, runbooks
+docs/         runbooks, lab results, design specs (threat model + detection report: Phase 7)
 .github/      CI: IaC security scanning + keyless (OIDC) deploy
 ```
 
