@@ -192,9 +192,9 @@ resource "aws_glue_catalog_table" "waf_logs" {
     }
     columns {
       name = "httprequest"
-      type = "struct<clientip:string,country:string,uri:string,httpmethod:string,httpversion:string,requestid:string>"
+      type = "struct<clientip:string,country:string,uri:string,httpmethod:string,httpversion:string,requestid:string,headers:array<struct<name:string,value:string>>>"
     }
-    # A Count-mode rule match (checkout-rate-limit, missing-user-agent) never
+    # A Count-mode rule match (e.g. session-rate-limit in the baseline condition) never
     # populates terminatingRuleId/action — it only appears in
     # nonTerminatingMatchingRules. Without this column JsonSerDe silently
     # drops it and Count-mode hits are invisible in Athena.

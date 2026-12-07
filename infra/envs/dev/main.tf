@@ -333,4 +333,8 @@ module "waf" {
   logs_bucket_arn          = module.logging.logs_bucket_arn
   glue_database            = module.logging.glue_database
   origin_secret            = random_password.origin.result
+
+  enforce_custom_rules = var.enforce_custom_rules
+  session_rate_limit   = var.session_rate_limit
+  rate_window_seconds  = var.rate_window_seconds
 }
