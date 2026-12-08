@@ -133,6 +133,18 @@ def test_min_age_missing_context_fails_closed(tables, monkeypatch):
     assert _stock(tables) == 5
 
 
+def test_min_age_uses_millisecond_precision(tables, monkeypatch):
+    # Created 0.5 s ago, but whole seconds would say 1 s (crossed a second boundary).
+    monkeypatch.setenv("MIN_SESSION_AGE_SECONDS", "1")
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    now = time.time()
+    event = _event("prod-1", created_at=int(now) - 1)
+    event["requestContext"]["authorizer"]["lambda"]["session_created_at_ms"] = str(int(now * 1000) - 500)
+    result = handler(event, None)
+    assert result["statusCode"] == 429
+    assert json.loads(result["body"]) == {"error": "session_too_new"}
+
+
 def test_negative_limit_is_server_error(tables, monkeypatch):
     monkeypatch.setenv("MAX_RESERVATIONS_PER_SESSION", "-1")
     _seed(tables, drop_at=int(time.time()) - 10, stock=5)

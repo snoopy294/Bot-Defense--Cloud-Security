@@ -73,6 +73,14 @@ def test_context_includes_session_created_at(tables):
     assert second["context"]["session_created_at"] == str(created - 100)
 
 
+def test_context_includes_millisecond_session_created_at(tables):
+    first = handler(_event(None), None)
+    created_ms = int(first["context"]["session_created_at_ms"])
+    assert abs(created_ms - time.time() * 1000) <= 2000
+    second = handler(_event(f"session_id={first['context']['session_id']}"), None)
+    assert second["context"]["session_created_at_ms"] == str(created_ms)
+
+
 def test_forged_cookie_gets_fresh_session_timestamp(tables):
     forged = str(uuid.uuid4())
     result = handler(_event(f"session_id={forged}"), None)

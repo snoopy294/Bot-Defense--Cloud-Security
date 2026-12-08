@@ -51,11 +51,13 @@ def handler(event: dict, context) -> dict:
         return {"isAuthorized": False}
 
     table = _table()
-    now = int(time.time())
+    now_ms = int(time.time() * 1000)
+    now = now_ms // 1000
 
     if session_id is not None:
         existing = table.get_item(Key={"session_id": session_id}, ConsistentRead=True).get("Item")
         if existing is not None and int(existing["ttl"]) > now:
+            created_ms = int(existing.get("created_at_ms", int(existing["created_at"]) * 1000))
             table.update_item(
                 Key={"session_id": session_id},
                 UpdateExpression="SET request_count = request_count + :one",
@@ -67,13 +69,15 @@ def handler(event: dict, context) -> dict:
             return {
                 "isAuthorized": True,
                 "context": {"session_id": session_id, "is_new_session": "false",
-                            "session_created_at": str(int(existing["created_at"]))},
+                            "session_created_at": str(int(existing["created_at"])),
+                            "session_created_at_ms": str(created_ms)},
             }
 
     session_id = str(uuid.uuid4())
     table.put_item(Item={
         "session_id": session_id,
         "created_at": now,
+        "created_at_ms": now_ms,
         "ttl": now + SESSION_TTL_SECONDS,
         "request_count": 1,
     })
@@ -83,5 +87,5 @@ def handler(event: dict, context) -> dict:
     return {
         "isAuthorized": True,
         "context": {"session_id": session_id, "is_new_session": "true",
-                    "session_created_at": str(now)},
+                    "session_created_at": str(now), "session_created_at_ms": str(now_ms)},
     }

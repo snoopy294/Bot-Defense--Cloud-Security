@@ -70,9 +70,13 @@ def handler(event: dict, context) -> dict:
         return result
 
     if min_age > 0:
-        # A missing timestamp counts as age 0: fail closed.
-        created_at = int(auth.get("session_created_at", now))
-        if now - created_at < min_age:
+        # Prefer millisecond precision: whole seconds on both sides let a session as
+        # young as min_age - 1 s through. A missing timestamp counts as age 0: fail closed.
+        if "session_created_at_ms" in auth:
+            age_ms = int(time.time() * 1000) - int(auth["session_created_at_ms"])
+        else:
+            age_ms = (now - int(auth.get("session_created_at", now))) * 1000
+        if age_ms < min_age * 1000:
             return _deny(429, "session_too_new", start=start, session_id=session_id,
                          product_id=product_id, request_id=request_id)
 
