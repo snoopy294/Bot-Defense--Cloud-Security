@@ -89,8 +89,10 @@ cookie-cycling bots max session age at `POST /cart` 37.312 s.
 
 The three unmatched requests (2 in baseline-L4b, 1 in enforced-L4) are client-side records
 with `status: 0` and no request or CloudFront ID. The enforced one was sent at 1799.6 s,
-just before the 1800 s run limit. The generator records a network failure without its
-error (`adversary/generate.py:128`), so whether these reached the server is unknown. They
+just before the 1800 s run limit, where the generator clamps the request timeout to the
+time left, so a client-side timeout is the likely cause. The generator then recorded
+network failures without a reason (since fixed: such rows now carry `client_timeout` or
+`client_network_error`), so whether these reached the server is unknown. They
 are 3 of 2,571 requests and are kept in the data as is.
 
 Raw logs (539 files, 7.5 MB) were exported to `experiment/raw/2026-12-07/` before

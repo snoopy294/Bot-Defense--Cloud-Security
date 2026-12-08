@@ -109,7 +109,7 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
                           headers={"Content-Type": "application/json", "User-Agent": "botdef-owned-lab/1.0",
                                    "X-Lab-Run-Id": run_id})
             before = time.monotonic()
-            status, body, request_id, cf_request_id = 0, {}, None, None
+            status, body, request_id, cf_request_id, client_error = 0, {}, None, None, None
             try:
                 with opener.open(req, timeout=min(timeout, remaining)) as response:
                     status = response.status
@@ -125,11 +125,16 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
                 except OSError:
                     body = {}
                 exc.close()
-            except (URLError, TimeoutError, OSError):
-                pass
+            except (URLError, TimeoutError, OSError) as exc:
+                # No response, so no request IDs: record why, so the row is explainable when the
+                # join cannot match it. The timeout is clamped to the run's remaining time, so the
+                # last request before max_seconds can time out client-side.
+                reason = exc.reason if isinstance(exc, URLError) else exc
+                client_error = "client_timeout" if isinstance(reason, TimeoutError) else "client_network_error"
             latency = (time.monotonic() - before) * 1000
             timestamp = before - started
         else:
+            client_error = None
             logical_time += delay
             timestamp, latency = logical_time, round(rng.uniform(15, 90), 3)
             status, request_id, cf_request_id = 200, f"synthetic-{len(requests)}", None
@@ -138,7 +143,7 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
                 status, body = 201, {"reservation_id": "synthetic-reservation"}
             elif route == "/checkout":
                 status, body = (200, {"order_id": "synthetic-order"}) if rng.random() > .15 else (409, {})
-        error = body.get("error") if isinstance(body, dict) else None
+        error = client_error or (body.get("error") if isinstance(body, dict) else None)
         requests.append({"run_id": run_id, "actor_id": session_id, "method": method,
                          "route": route, "timestamp_seconds": round(timestamp, 6),
                          "latency_ms": round(latency, 3), "status": status, "request_id": request_id,

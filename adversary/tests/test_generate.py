@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from adversary.generate import NoRedirect, generate, validate_target
 
@@ -162,6 +162,36 @@ class GeneratorTests(unittest.TestCase):
             self.assertTrue(carts)
             self.assertTrue(all(r["status"] == 429 and r["error"] == "reservation_limit" for r in carts))
             self.assertTrue(all(r["error"] is None for r in rows if r["route"] == "/products"))
+
+    def test_records_client_side_failures(self):
+        class FailingOpener(FakeOpener):
+            def open(self, req, timeout=None):
+                route = req.full_url.split("lab.example", 1)[1]
+                if route == "/cart":
+                    raise URLError(TimeoutError("timed out"))
+                if route == "/checkout":
+                    raise URLError(ConnectionResetError("reset"))
+                return super().open(req, timeout)
+
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            _live(out, FailingOpener(), runs=2, sessions=2, bot_level=0, reservation_attempts=1)
+            rows = _rows(out, "requests.jsonl")
+            carts = [r for r in rows if r["route"] == "/cart"]
+            self.assertTrue(carts)
+            self.assertTrue(all(r["status"] == 0 and r["error"] == "client_timeout" for r in carts))
+            self.assertTrue(all(r["error"] is None for r in rows if r["route"] == "/products"))
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+
+            class ResetOpener(FakeOpener):
+                def open(self, req, timeout=None):
+                    raise ConnectionResetError("reset")
+
+            _live(out, ResetOpener(), runs=2, sessions=2, bot_level=0, reservation_attempts=1)
+            rows = _rows(out, "requests.jsonl")
+            self.assertTrue(rows)
+            self.assertTrue(all(r["status"] == 0 and r["error"] == "client_network_error" for r in rows))
 
     def test_manifest_v2_fields(self):
         with tempfile.TemporaryDirectory() as temp:
