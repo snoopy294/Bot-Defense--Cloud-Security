@@ -32,6 +32,16 @@ def _deny(status: int, error: str, *, start: float, session_id: str, product_id:
     return result
 
 
+def _request_time_ms(event: dict) -> int:
+    # When API Gateway received the request. Measuring session age here instead of
+    # when this Lambda runs keeps cold starts from counting as session age.
+    epoch = (event.get("requestContext") or {}).get("timeEpoch")
+    try:
+        return int(epoch)
+    except (TypeError, ValueError):
+        return int(time.time() * 1000)
+
+
 def _products_table():
     return boto3.resource("dynamodb").Table(os.environ["PRODUCTS_TABLE"])
 
@@ -72,10 +82,12 @@ def handler(event: dict, context) -> dict:
     if min_age > 0:
         # Prefer millisecond precision: whole seconds on both sides let a session as
         # young as min_age - 1 s through. A missing timestamp counts as age 0: fail closed.
+        request_ms = _request_time_ms(event)
         if "session_created_at_ms" in auth:
-            age_ms = int(time.time() * 1000) - int(auth["session_created_at_ms"])
+            age_ms = request_ms - int(auth["session_created_at_ms"])
         else:
-            age_ms = (now - int(auth.get("session_created_at", now))) * 1000
+            request_s = request_ms // 1000
+            age_ms = (request_s - int(auth.get("session_created_at", request_s))) * 1000
         if age_ms < min_age * 1000:
             return _deny(429, "session_too_new", start=start, session_id=session_id,
                          product_id=product_id, request_id=request_id)

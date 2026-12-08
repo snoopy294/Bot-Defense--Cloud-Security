@@ -130,6 +130,32 @@ def test_min_age_uses_millisecond_precision(tables, monkeypatch):
     assert json.loads(result["body"]) == {"error": "session_too_new"}
 
 
+def test_min_age_is_measured_when_the_request_arrived(tables, monkeypatch):
+    # A forged cookie gets a session created while this very request is being
+    # authorized. Cold starts can delay the cart past the minimum age, so the age
+    # is taken at API Gateway's arrival time (timeEpoch), not when the cart runs.
+    monkeypatch.setenv("MIN_SESSION_AGE_SECONDS", "3")
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    created_ms = int(time.time() * 1000) - 10_000  # cart runs 10 s after creation
+    event = _event("prod-1", created_at=created_ms // 1000)
+    event["requestContext"]["authorizer"]["lambda"]["session_created_at_ms"] = str(created_ms)
+    event["requestContext"]["timeEpoch"] = created_ms - 50  # arrived before the session existed
+    result = handler(event, None)
+    assert result["statusCode"] == 429
+    assert json.loads(result["body"]) == {"error": "session_too_new"}
+    assert _stock(tables) == 5
+
+
+def test_min_age_allows_old_session_by_arrival_time(tables, monkeypatch):
+    monkeypatch.setenv("MIN_SESSION_AGE_SECONDS", "3")
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    now_ms = int(time.time() * 1000)
+    event = _event("prod-1", created_at=now_ms // 1000 - 60)
+    event["requestContext"]["authorizer"]["lambda"]["session_created_at_ms"] = str(now_ms - 60_000)
+    event["requestContext"]["timeEpoch"] = now_ms - 100
+    assert handler(event, None)["statusCode"] == 201
+
+
 def test_negative_limit_is_server_error(tables, monkeypatch):
     monkeypatch.setenv("MAX_RESERVATIONS_PER_SESSION", "-1")
     _seed(tables, drop_at=int(time.time()) - 10, stock=5)
