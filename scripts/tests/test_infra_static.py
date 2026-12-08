@@ -64,3 +64,15 @@ def test_dev_app_uses_the_account_concurrency_pool():
     start = text.index('module "app" {')
     block = text[start:text.index("\n}", start)]
     assert re.search(r"^\s*reserved_concurrency\s*=\s*-1\s*$", block, re.M), block
+
+
+def test_cloudfront_origin_is_a_bare_hostname():
+    # The $default stage's invoke_url ends in "/", so stripping only the scheme
+    # leaves "<id>.execute-api.<region>.amazonaws.com/", which CloudFront rejects
+    # ("origin name must be a domain name"). api_endpoint has no trailing slash.
+    text = (ROOT / "infra/modules/app/outputs.tf").read_text(encoding="utf-8")
+    start = text.index('output "api_domain_name"')
+    block = text[start:text.index("\n}", start)]
+    value = re.search(r"^\s*value\s*=\s*(.+)$", block, re.M).group(1).strip()
+    assert "invoke_url" not in value, value
+    assert value == 'trimprefix(aws_apigatewayv2_api.app.api_endpoint, "https://")', value
