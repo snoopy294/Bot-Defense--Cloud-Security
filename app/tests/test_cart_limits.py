@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-
-from moto.dynamodb.models import DynamoDBBackend
 
 from cart.handler import handler
 from test_cart import _seed
@@ -80,19 +77,7 @@ def test_sold_out_wins_over_cap(tables, monkeypatch):
     assert "reservation_count" not in item
 
 
-def test_cap_holds_under_concurrency(tables, monkeypatch):
-    # moto's transact_write_items is not thread-safe: a cancelled transaction
-    # restores a whole-table snapshot and can erase another thread's committed
-    # write. Real DynamoDB transactions are serializable, so serialize moto's
-    # call to model the store; the handler calls still race each other.
-    lock = threading.Lock()
-    original = DynamoDBBackend.transact_write_items
-
-    def serialized(self, *args, **kwargs):
-        with lock:
-            return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(DynamoDBBackend, "transact_write_items", serialized)
+def test_cap_holds_under_concurrency(tables, serialized_transactions, monkeypatch):
     monkeypatch.setenv("MAX_RESERVATIONS_PER_SESSION", "1")
     _seed(tables, drop_at=int(time.time()) - 10, stock=10)
     _session(tables, "sess-1", _old())
