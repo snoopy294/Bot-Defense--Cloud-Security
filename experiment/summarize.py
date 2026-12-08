@@ -15,6 +15,7 @@ from pathlib import Path
 
 DEFENSE_ERRORS = {"reservation_limit", "session_too_new"}
 NON_CYCLING_LEVELS = {0, 1, 2}
+CYCLING_LEVELS = {3, 4}
 
 
 def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
@@ -90,7 +91,7 @@ def _max_in_window(times: list[float], window: float) -> int:
 
 def calibrate(joined: list[dict], window_seconds: int = 60) -> dict:
     actors = _actors(joined)
-    first_cart, human_max, bot_max = [], [], []
+    first_cart, human_max, bot_max, fresh_to_cart = [], [], [], []
     for history in actors.values():
         times = [r["timestamp_seconds"] for r in history]
         label = history[0]["label"]
@@ -101,17 +102,36 @@ def calibrate(joined: list[dict], window_seconds: int = 60) -> dict:
             human_max.append(_max_in_window(times, window_seconds))
         elif label == "bot" and history[0].get("level") in NON_CYCLING_LEVELS:
             bot_max.append(_max_in_window(times, window_seconds))
+        elif label == "bot" and history[0].get("level") in CYCLING_LEVELS:
+            # Each attempt starts a fresh session with GET /products (the actor's first
+            # request does too); its age at POST /cart is what the min-age check sees.
+            session_start = None
+            for r in history:
+                if r["route"] == "/products":
+                    session_start = r["timestamp_seconds"]
+                elif r["route"] == "/cart" and session_start is not None:
+                    fresh_to_cart.append(r["timestamp_seconds"] - session_start)
     human = {"min_time_to_first_cart": min(first_cart) if first_cart else None,
              "max_requests_per_window": max(human_max) if human_max else None}
-    bot = {"min_of_max_requests_per_window": min(bot_max) if bot_max else None}
+    bot = {"min_of_max_requests_per_window": min(bot_max) if bot_max else None,
+           "max_time_from_fresh_session_to_cart": max(fresh_to_cart) if fresh_to_cart else None}
     limit = max(10, human["max_requests_per_window"] + 5) if human_max else None
+    min_age = math.floor(0.5 * human["min_time_to_first_cart"]) if first_cart else None
+    if min_age is None:
+        age_separable = None
+    elif min_age == 0:
+        age_separable = False  # 0 turns the control off
+    elif not fresh_to_cart:
+        age_separable = None
+    else:
+        age_separable = bot["max_time_from_fresh_session_to_cart"] < min_age
     return {
         "window_seconds": window_seconds,
         "human": human,
         "bot": bot,
         "recommended": {
-            "min_session_age_seconds": (math.floor(0.5 * human["min_time_to_first_cart"])
-                                        if first_cart else None),
+            "min_session_age_seconds": min_age,
+            "age_separable": age_separable,
             "session_rate_limit": limit,
             "separable": (limit < bot["min_of_max_requests_per_window"]
                           if limit is not None and bot_max else None),
@@ -173,8 +193,17 @@ def render_markdown(report: dict) -> str:
                   f"max requests per window {calibration['human']['max_requests_per_window']}",
                   f"- Non-cycling bots (L0–L2): min of per-bot max requests per window "
                   f"{calibration['bot']['min_of_max_requests_per_window']}",
+                  f"- Cookie-cycling bots (L3–L4): max session age at POST /cart "
+                  f"{calibration['bot'].get('max_time_from_fresh_session_to_cart')} s",
                   f"- Recommended `min_session_age_seconds = {rec['min_session_age_seconds']}`, "
-                  f"`session_rate_limit = {rec['session_rate_limit']}`; separable: {rec['separable']}"]
+                  f"`session_rate_limit = {rec['session_rate_limit']}`; rate separable: {rec['separable']}; "
+                  f"age separable: {rec.get('age_separable')}"]
+        if rec["min_session_age_seconds"] == 0:
+            lines.append("- Finding: the recommended value would turn the minimum session age off "
+                         "(humans reach the cart in under 2 s). Record it; don't raise it until bots fail.")
+        elif rec.get("age_separable") is False:
+            lines.append("- Finding: the minimum session age does not separate: cookie-cycling bots wait at "
+                         "least as long after a fresh session as the human-safe threshold.")
         if rec["separable"] is False:
             lines.append("- Not separable: the human-safe rate limit does not catch non-cycling bots. "
                          "Report this as a finding; do not tune until the numbers look good.")
@@ -200,9 +229,13 @@ def main(argv=None) -> int:
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("output directory must be empty")
     by_condition: dict[str, list[dict]] = defaultdict(list)
-    sources = []
+    sources, seen_experiments = [], set()
     for directory in args.input:
         manifest, rows = load_join(directory)
+        experiment_id = manifest.get("experiment_id")
+        if experiment_id is not None and experiment_id in seen_experiments:
+            parser.error(f"two joins of the same run ({experiment_id}): delete the stale join directory")
+        seen_experiments.add(experiment_id)
         by_condition[manifest["condition"]].extend(rows)
         sources.append({"input": str(directory), "condition": manifest["condition"],
                         "sha256": manifest["sha256"]["joined.jsonl"]})

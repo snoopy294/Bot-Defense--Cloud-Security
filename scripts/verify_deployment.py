@@ -25,7 +25,25 @@ if __package__ in (None, ""):
 
 from experiment.athena import partition_filter, run_query, safe_ids  # noqa: E402
 
-__all__ = ["partition_filter", "query_count", "validate_endpoint", "verify"]
+__all__ = ["TelemetryMissing", "VerificationFailure", "partition_filter", "query_count",
+           "validate_endpoint", "verify"]
+
+
+class VerificationFailure(RuntimeError):
+    """A failed check whose code and message are ours, so they are safe to report."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class TelemetryMissing(TimeoutError):
+    """Telemetry for the probe never appeared in some tables before the deadline."""
+
+    def __init__(self, missing: list[str], matches: dict[str, int]):
+        super().__init__("missing correlated telemetry: " + ", ".join(missing))
+        self.missing = missing
+        self.matches = matches
 
 
 def validate_endpoint(value: str) -> str:
@@ -41,7 +59,7 @@ def query_count(client, database, workgroup, query, deadline):
     return int(next(iter(rows[0].values())))
 
 
-def verify(args, session=None, athena=None):
+def verify(args, session=None, athena=None, poll_seconds=15, deadline_seconds=None):
     edge = validate_endpoint(args.edge)
     origin = validate_endpoint(args.origin)
     if edge == origin:
@@ -102,10 +120,11 @@ def verify(args, session=None, athena=None):
     # CloudFront's x-amz-cf-id. Matching on it here fails loudly if that's wrong.
     cf_request_id = response.headers.get("x-amz-cf-id")
     if not cf_request_id:
-        raise RuntimeError("probe response lacks a CloudFront request ID (x-amz-cf-id)")
+        raise VerificationFailure("missing_cloudfront_request_id",
+                                  "probe response lacks a CloudFront request ID (x-amz-cf-id)")
     cf_request_id = safe_ids([cf_request_id])[0]
     athena = athena or boto3.client("athena", region_name=args.region)
-    deadline = time.monotonic() + args.timeout
+    deadline = time.monotonic() + (args.timeout if deadline_seconds is None else deadline_seconds)
     matches = {"app_logs": 0, "apigw_logs": 0, "waf_logs": 0}
     while time.monotonic() < deadline:
         partitions = partition_filter(start, datetime.now(timezone.utc))
@@ -114,17 +133,20 @@ def verify(args, session=None, athena=None):
                 continue
             predicate = (f"httprequest.requestid = '{cf_request_id}'" if table == "waf_logs"
                          else f"request_id = '{request_id}'")
-            matches[table] = query_count(athena, args.database, args.workgroup,
-                f"SELECT count(*) FROM {table} WHERE {partitions} AND {predicate}", deadline)
+            try:
+                matches[table] = query_count(athena, args.database, args.workgroup,
+                    f"SELECT count(*) FROM {table} WHERE {partitions} AND {predicate}", deadline)
+            except TimeoutError:
+                break  # deadline hit mid-query: report the tables still missing
         if all(matches.values()):
             report["checks"]["telemetry"] = matches
             report["status"] = "passed"
             return report
-        time.sleep(min(15, max(0, deadline - time.monotonic())))
-    raise TimeoutError("missing correlated telemetry: " + ", ".join(k for k, v in matches.items() if not v))
+        time.sleep(min(poll_seconds, max(0, deadline - time.monotonic())))
+    raise TelemetryMissing([k for k, v in matches.items() if not v], matches)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edge", required=True)
     parser.add_argument("--origin", required=True)
@@ -137,9 +159,15 @@ def main():
     parser.add_argument("--seed-file")
     parser.add_argument("--acknowledge-owned-target", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         report = verify(args)
+    except TelemetryMissing as error:
+        # Table names and row counts only: tells the operator which join key failed.
+        report = {"status": "failed", "error_type": type(error).__name__,
+                  "missing": error.missing, "telemetry": error.matches}
+    except VerificationFailure as error:
+        report = {"status": "failed", "error_type": type(error).__name__, "error_code": error.code}
     except Exception as error:
         # Avoid exception text from HTTP/SDK clients: it can include credentials.
         report = {"status": "failed", "error_type": type(error).__name__}

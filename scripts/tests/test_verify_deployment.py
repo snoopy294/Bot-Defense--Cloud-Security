@@ -1,10 +1,12 @@
+import json
 from argparse import Namespace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from scripts.verify_deployment import partition_filter, query_count, verify
+from scripts import verify_deployment
+from scripts.verify_deployment import TelemetryMissing, partition_filter, query_count, verify
 
 
 def options(**kwargs):
@@ -59,6 +61,9 @@ class Athena:
 
     def get_query_results(self, **kwargs):
         return {"ResultSet": {"Rows": [{"Data": []}, {"Data": [{"VarCharValue": "1"}]}]}}
+
+    def stop_query_execution(self, **kwargs):
+        pass
 
 
 def test_complete_smoke_requires_all_three_telemetry_sources():
@@ -118,6 +123,38 @@ def test_verify_rejects_unsafe_cloudfront_request_id():
     with pytest.raises(ValueError):
         verify(options(), Session(cf_id="x' OR '1'='1"), athena)
     assert not athena.queries
+
+
+def test_missing_telemetry_names_the_tables():
+    class Zero(Athena):
+        def get_query_results(self, **kwargs):
+            return {"ResultSet": {"Rows": [{"Data": []}, {"Data": [{"VarCharValue": "0"}]}]}}
+    with pytest.raises(TelemetryMissing) as caught:
+        verify(options(timeout=30), Session(), Zero(), poll_seconds=0, deadline_seconds=0.05)
+    assert caught.value.missing == ["app_logs", "apigw_logs", "waf_logs"]
+
+
+def test_main_reports_missing_tables_without_secrets(tmp_path, monkeypatch, capsys):
+    def fail(args):
+        raise TelemetryMissing(["waf_logs"], {"app_logs": 1, "apigw_logs": 1, "waf_logs": 0})
+    monkeypatch.setattr(verify_deployment, "verify", fail)
+    out = tmp_path / "report.json"
+    code = verify_deployment.main(["--edge", "https://edge.example", "--origin", "https://origin.example",
+                                   "--acknowledge-owned-target", "--output", str(out)])
+    assert code == 1
+    report = json.loads(out.read_text())
+    assert report["status"] == "failed"
+    assert report["error_type"] == "TelemetryMissing"
+    assert report["missing"] == ["waf_logs"]
+    assert report["telemetry"] == {"app_logs": 1, "apigw_logs": 1, "waf_logs": 0}
+
+
+def test_main_reports_missing_cloudfront_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify_deployment, "verify", lambda args: verify(args, Session(cf_id=None), Athena()))
+    out = tmp_path / "report.json"
+    verify_deployment.main(["--edge", "https://edge.example", "--origin", "https://origin.example",
+                            "--acknowledge-owned-target", "--product-id", "test", "--output", str(out)])
+    assert json.loads(out.read_text())["error_code"] == "missing_cloudfront_request_id"
 
 
 def test_partition_filter_spans_midnight():

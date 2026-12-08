@@ -121,3 +121,37 @@ def test_cli_writes_summary_and_checks_checksums(tmp_path):
     (tmp_path / "base" / "joined.jsonl").write_bytes(b"{}\n")
     with pytest.raises(ValueError, match="checksum"):
         load_join(tmp_path / "base")
+
+
+def test_cli_rejects_duplicate_experiment_joins(tmp_path):
+    rows = [_row("h1", "/products", 0, 200), _bot("b1", "/products", 0, 200)]
+    for name in ("join-a", "join-a-rejoin"):
+        _write_join(tmp_path / name, "baseline", rows)
+        manifest = json.loads((tmp_path / name / "join_manifest.json").read_text())
+        manifest["experiment_id"] = "exp-1"
+        (tmp_path / name / "join_manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit):
+        main(["--input", str(tmp_path / "join-a"), str(tmp_path / "join-a-rejoin"), "--output", str(tmp_path / "out")])
+
+
+def test_calibrate_flags_min_age_that_cookie_cycling_bots_pass():
+    joined = [_row("h1", "/products", 0, 200), _row("h1", "/products/x", 1, 200), _row("h1", "/cart", 2.2, 201)]
+    # Level-3 bot: fresh session (GET /products) then cart 1.5 s later on each attempt.
+    joined += [_bot("b3", "/products", 0, 200, level=3), _bot("b3", "/products/x", 1, 200, level=3),
+               _bot("b3", "/cart", 2, 201, level=3), _bot("b3", "/products", 10, 200, level=3),
+               _bot("b3", "/cart", 11.5, 201, level=3)]
+    result = calibrate(joined)
+    assert result["bot"]["max_time_from_fresh_session_to_cart"] == 2.0
+    assert result["recommended"]["min_session_age_seconds"] == 1
+    assert result["recommended"]["age_separable"] is False
+    report = {"conditions": {"baseline": summarize(joined)}, "calibration": result}
+    assert "minimum session age does not separate" in render_markdown(report)
+
+
+def test_calibrate_flags_zero_min_age():
+    joined = [_row("h1", "/products", 0, 200), _row("h1", "/cart", 1.6, 201)]
+    result = calibrate(joined)
+    assert result["recommended"]["min_session_age_seconds"] == 0
+    assert result["recommended"]["age_separable"] is False
+    report = {"conditions": {"baseline": summarize(joined)}, "calibration": result}
+    assert "would turn the minimum session age off" in render_markdown(report)

@@ -87,7 +87,10 @@ Invoke-WithBotdefCredentials -Profile botdef -Body {
 ```
 
 Pass condition: `"status": "passed"` and nonzero telemetry for `app_logs`, `apigw_logs` **and
-`waf_logs`**. The WAF check matches on the probe's CloudFront request ID (`x-amz-cf-id` ==
+`waf_logs`**. On failure the report names the tables that never matched (`missing`, with the
+per-table counts in `telemetry`) or gives an `error_code` such as
+`missing_cloudfront_request_id`. The log tables use partition projection, so no
+`MSCK REPAIR TABLE` is needed. The WAF check matches on the probe's CloudFront request ID (`x-amz-cf-id` ==
 WAF `httprequest.requestid`), which is the join key the experiment relies on. If `waf_logs`
 stays at 0 while a URI query finds the probe
 (`SELECT httprequest.requestid FROM waf_logs WHERE httprequest.uri LIKE '/products/verification-%'`),
@@ -124,8 +127,9 @@ python -m experiment.summarize --input $baselineJoins --output experiment/result
 ```
 
 Every `join_manifest.json` should show `waf_match_rate` and `apigw_match_rate` of 1.0 in the
-baseline (nothing is blocked). Lower values usually mean the logs hadn't landed yet: wait and
-rejoin into a new output directory.
+baseline (nothing is blocked). Lower values usually mean the logs hadn't landed yet: wait,
+delete that join directory and rejoin into the same path. `experiment.summarize` refuses two
+joins of the same run, because they would double-count every actor.
 
 ## Calibrate
 
