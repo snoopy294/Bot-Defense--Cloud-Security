@@ -3,7 +3,7 @@
 # separate provider alias is needed here.
 resource "aws_wafv2_web_acl" "app" {
   name        = "botdef-waf-${var.environment}"
-  description = "Edge WAF for the drop app's CloudFront distribution."
+  description = "Edge WAF for the drop app CloudFront distribution."
   scope       = "CLOUDFRONT"
 
   default_action {

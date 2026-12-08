@@ -31,3 +31,36 @@ def test_waf_logs_redact_admin_token():
     text = (ROOT / "infra/modules/waf/logging.tf").read_text(encoding="utf-8")
     redacted = re.findall(r'single_header\s*{\s*name\s*=\s*"([^"]+)"', text)
     assert {"cookie", "authorization", "x-admin-token"} <= set(redacted)
+
+
+# AWS WAFv2's pattern for resource descriptions (CreateWebACL, CreateIPSet, ...).
+# Terraform validate doesn't check it, so a bad description only fails at apply.
+WAFV2_DESCRIPTION = re.compile(r"^[\w+=:#@/\-,\.][\w+=:#@/\-,\.\s]+[\w+=:#@/\-,\.]$")
+
+
+def _resource_blocks(text: str, type_prefix: str):
+    for match in re.finditer(rf'resource "({type_prefix}\w*)" "(\w+)"', text):
+        end = text.find('\nresource "', match.end())
+        yield match.group(1), match.group(2), text[match.start():end if end != -1 else None]
+
+
+def test_wafv2_descriptions_match_aws_pattern():
+    checked = 0
+    for path in (ROOT / "infra").rglob("*.tf"):
+        if ".terraform" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for rtype, name, block in _resource_blocks(text, "aws_wafv2_"):
+            for description in re.findall(r'^  description\s*=\s*"([^"]*)"', block, re.M):
+                checked += 1
+                assert WAFV2_DESCRIPTION.match(description), (path.name, rtype, name, description)
+    assert checked, "no WAFv2 descriptions found; the guard is not looking in the right place"
+
+
+def test_dev_app_uses_the_account_concurrency_pool():
+    # New accounts have a total Lambda concurrency of 10, and AWS refuses any
+    # reservation that leaves fewer than 10 unreserved. The lab root sets -1 too.
+    text = (ROOT / "infra/envs/dev/main.tf").read_text(encoding="utf-8")
+    start = text.index('module "app" {')
+    block = text[start:text.index("\n}", start)]
+    assert re.search(r"^\s*reserved_concurrency\s*=\s*-1\s*$", block, re.M), block
