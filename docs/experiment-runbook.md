@@ -100,17 +100,33 @@ the Glue `httprequest.headers` column) before running the ladder.
 ## Run the ladder (baseline)
 
 ```powershell
-foreach ($L in 0..4) {
-    Reset-Drop
-    python -m adversary.generate --target "https://$cf" --allow-host $cf --acknowledge-owned-target `
-        --bot-level $L --runs 4 --sessions-per-run 6 --reservation-attempts 5 --rate 2 `
-        --max-requests 2000 --max-seconds 1800 --output adversary/runs/$date-baseline-L$L
+function Invoke-Ladder($condition) {
+    # Level 4 paces like a human, about 450 s per run, so 4 runs reach the 1800 s cap and the
+    # last request is cut off client-side. Run it as four parts of 2 runs instead (about 15
+    # minutes each): same 24 bots, no time_limit. Each part gets its own seed so the parts do
+    # not replay the same pacing.
+    $parts = @(0..3 | ForEach-Object { @{ Level = $_; Runs = 4; Seed = 42; Suffix = '' } }) +
+             @(0..3 | ForEach-Object { @{ Level = 4; Runs = 2; Seed = 42 + $_; Suffix = @('', 'b', 'c', 'd')[$_] } })
+    foreach ($p in $parts) {
+        Reset-Drop
+        python -m adversary.generate --target "https://$cf" --allow-host $cf --acknowledge-owned-target `
+            --bot-level $p.Level --runs $p.Runs --sessions-per-run 6 --reservation-attempts 5 --rate 2 `
+            --seed $p.Seed --max-requests 2000 --max-seconds 1800 `
+            --output "adversary/runs/$date-$condition-L$($p.Level)$($p.Suffix)"
+    }
 }
+Invoke-Ladder baseline
 ```
 
-Check each `manifest.json` `stop_reason`. Levels 3 and 4 pause much longer and can hit
-`time_limit` before every actor runs. If so, run another invocation into a new directory (for
-example `...-baseline-L4b`) rather than raising the bounds.
+Check each `manifest.json` `stop_reason`: every part should say `completed`. If one hits
+`time_limit`, run another part into a new directory (for example `...-baseline-L4e`, next
+seed) rather than raising the bounds; the 1800 s cap is a safety limit on traffic to the
+target.
+
+Comparability: the 2026-12-07 experiment ran level 4 as two 4-run invocations (`L4`, `L4b`,
+seeds 42 and 43), both of which hit `time_limit`. Splitting resets the drop's stock every 2
+runs instead of every 4; nothing sold out in that experiment, so the counts should be
+comparable, but say so when comparing.
 
 ## Join and summarize
 
@@ -161,16 +177,10 @@ curl.exe -s -o NUL -w "%{http_code}`n" -X POST "https://$cf/cart" -H "Content-Ty
 curl.exe -s -w "`n%{http_code}`n" -X POST "https://$cf/cart" -H "Content-Type: application/json" -H "Cookie: session_id=$([guid]::NewGuid())" -d '{\"product_id\":\"drop-etb\"}'
 ```
 
-Then rerun the ladder with `-enforced-` in the output names, and join with
-`--condition enforced`:
+Then rerun the ladder as `enforced`, and join with `--condition enforced`:
 
 ```powershell
-foreach ($L in 0..4) {
-    Reset-Drop
-    python -m adversary.generate --target "https://$cf" --allow-host $cf --acknowledge-owned-target `
-        --bot-level $L --runs 4 --sessions-per-run 6 --reservation-attempts 5 --rate 2 `
-        --max-requests 2000 --max-seconds 1800 --output adversary/runs/$date-enforced-L$L
-}
+Invoke-Ladder enforced
 # wait ~5 minutes
 Invoke-WithBotdefCredentials -Profile botdef -Body {
     Get-ChildItem adversary/runs -Directory -Filter "$date-enforced-L*" | ForEach-Object {
