@@ -182,6 +182,10 @@ resource "aws_glue_catalog_table" "app_logs" {
 
 resource "aws_athena_workgroup" "analytics" {
   name = "botdef-analytics-${var.environment}"
+  # The join's Athena queries leave execution history, which blocks DeleteWorkGroup
+  # ("WorkGroup ... is not empty"). Like the logs bucket, the workgroup must tear down
+  # between lab sessions.
+  force_destroy = true
 
   configuration {
     enforce_workgroup_configuration    = true
