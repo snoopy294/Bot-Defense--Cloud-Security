@@ -155,3 +155,15 @@ def test_calibrate_flags_zero_min_age():
     assert result["recommended"]["age_separable"] is False
     report = {"conditions": {"baseline": summarize(joined)}, "calibration": result}
     assert "would turn the minimum session age off" in render_markdown(report)
+
+
+def test_markdown_rounds_calibration_seconds():
+    joined = [_row("h1", "/products", 0, 200), _row("h1", "/cart", 2.2, 201)]
+    result = calibrate(joined)
+    result["human"]["min_time_to_first_cart"] = 3.9059999999999775
+    result["bot"]["max_time_from_fresh_session_to_cart"] = 37.31200000000001
+    text = render_markdown({"conditions": {"baseline": summarize(joined)}, "calibration": result})
+    assert "first cart 3.906 s" in text
+    assert "POST /cart 37.312 s" in text
+    result["bot"]["max_time_from_fresh_session_to_cart"] = None
+    assert "POST /cart None s" not in render_markdown({"conditions": {"baseline": summarize(joined)}, "calibration": result})

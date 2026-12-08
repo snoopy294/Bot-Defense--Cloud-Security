@@ -152,6 +152,10 @@ def _ci(rate: dict | None) -> str:
     return f"{low:.0%}–{high:.0%}"
 
 
+def _seconds(value) -> str:
+    return "n/a" if value is None else f"{value:.3f} s"
+
+
 def render_markdown(report: dict) -> str:
     conditions = report["conditions"]
     lines = ["# Live defense experiment summary", "",
@@ -189,12 +193,12 @@ def render_markdown(report: dict) -> str:
     if calibration:
         rec = calibration["recommended"]
         lines += [f"- Window: {calibration['window_seconds']} s",
-                  f"- Humans: min time to first cart {calibration['human']['min_time_to_first_cart']} s, "
+                  f"- Humans: min time to first cart {_seconds(calibration['human']['min_time_to_first_cart'])}, "
                   f"max requests per window {calibration['human']['max_requests_per_window']}",
                   f"- Non-cycling bots (L0–L2): min of per-bot max requests per window "
                   f"{calibration['bot']['min_of_max_requests_per_window']}",
                   f"- Cookie-cycling bots (L3–L4): max session age at POST /cart "
-                  f"{calibration['bot'].get('max_time_from_fresh_session_to_cart')} s",
+                  f"{_seconds(calibration['bot'].get('max_time_from_fresh_session_to_cart'))}",
                   f"- Recommended `min_session_age_seconds = {rec['min_session_age_seconds']}`, "
                   f"`session_rate_limit = {rec['session_rate_limit']}`; rate separable: {rec['separable']}; "
                   f"age separable: {rec.get('age_separable')}"]
