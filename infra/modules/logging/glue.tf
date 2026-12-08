@@ -7,8 +7,23 @@ resource "aws_glue_catalog_table" "apigw_logs" {
   database_name = aws_glue_catalog_database.logs.name
   table_type    = "EXTERNAL_TABLE"
 
+  # Partition projection: Athena derives year/month/day/hour partitions from the
+  # Firehose prefix, so no MSCK REPAIR TABLE is needed as new hours land.
   parameters = {
-    classification = "json"
+    classification              = "json"
+    "projection.enabled"        = "true"
+    "projection.year.type"      = "integer"
+    "projection.year.range"     = "2026,2036"
+    "projection.month.type"     = "integer"
+    "projection.month.range"    = "1,12"
+    "projection.month.digits"   = "2"
+    "projection.day.type"       = "integer"
+    "projection.day.range"      = "1,31"
+    "projection.day.digits"     = "2"
+    "projection.hour.type"      = "integer"
+    "projection.hour.range"     = "0,23"
+    "projection.hour.digits"    = "2"
+    "storage.location.template" = "s3://${aws_s3_bucket.logs.id}/apigw/year=$${year}/month=$${month}/day=$${day}/hour=$${hour}/"
   }
 
   partition_keys {
@@ -81,8 +96,23 @@ resource "aws_glue_catalog_table" "app_logs" {
   database_name = aws_glue_catalog_database.logs.name
   table_type    = "EXTERNAL_TABLE"
 
+  # Partition projection: Athena derives year/month/day/hour partitions from the
+  # Firehose prefix, so no MSCK REPAIR TABLE is needed as new hours land.
   parameters = {
-    classification = "json"
+    classification              = "json"
+    "projection.enabled"        = "true"
+    "projection.year.type"      = "integer"
+    "projection.year.range"     = "2026,2036"
+    "projection.month.type"     = "integer"
+    "projection.month.range"    = "1,12"
+    "projection.month.digits"   = "2"
+    "projection.day.type"       = "integer"
+    "projection.day.range"      = "1,31"
+    "projection.day.digits"     = "2"
+    "projection.hour.type"      = "integer"
+    "projection.hour.range"     = "0,23"
+    "projection.hour.digits"    = "2"
+    "storage.location.template" = "s3://${aws_s3_bucket.logs.id}/app/year=$${year}/month=$${month}/day=$${day}/hour=$${hour}/"
   }
 
   partition_keys {

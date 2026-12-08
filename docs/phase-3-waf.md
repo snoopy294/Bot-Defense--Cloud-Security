@@ -75,8 +75,7 @@ aws s3 ls "s3://$bucket/waf/" --recursive
 4. In the Athena console (workgroup `botdef-analytics-dev`, database `botdef_logs_dev`):
 
 ```sql
-MSCK REPAIR TABLE waf_logs;
-
+-- waf_logs uses partition projection: no MSCK REPAIR TABLE needed.
 SELECT "timestamp", action, terminatingruleid, httprequest.clientip, httprequest.uri
 FROM waf_logs
 WHERE year = '<yyyy>' AND month = '<mm>' AND day = '<dd>'
