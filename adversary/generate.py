@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import random
 import time
@@ -63,6 +64,16 @@ def session_uuid(rng: random.Random) -> str:
 def write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
 
+
+def _read_body(response) -> tuple:
+    """Read and parse a response body. A connection dropped mid-body (IncompleteRead is an
+    HTTPException, not an OSError) keeps the status and request IDs and records why the
+    body is missing, instead of aborting the run and losing every row so far."""
+    try:
+        return _parse_body(response.read(1_000_001)), None
+    except (OSError, http.client.HTTPException):
+        return {}, "client_truncated_body"
+
 
 def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
              fixture: bool = False, target: str = "", allow_host: str = "",
@@ -115,17 +126,14 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
                     status = response.status
                     request_id = response.headers.get("apigw-requestid") or response.headers.get("x-amzn-requestid")
                     cf_request_id = response.headers.get("x-amz-cf-id")
-                    body = _parse_body(response.read(1_000_001))
+                    body, client_error = _read_body(response)
             except HTTPError as exc:
                 status = exc.code
                 request_id = exc.headers.get("apigw-requestid") or exc.headers.get("x-amzn-requestid")
                 cf_request_id = exc.headers.get("x-amz-cf-id")
-                try:
-                    body = _parse_body(exc.read(1_000_001))
-                except OSError:
-                    body = {}
+                body, client_error = _read_body(exc)
                 exc.close()
-            except (URLError, TimeoutError, OSError) as exc:
+            except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
                 # No response, so no request IDs: record why, so the row is explainable when the
                 # join cannot match it. The timeout is clamped to the run's remaining time, so the
                 # last request before max_seconds can time out client-side.

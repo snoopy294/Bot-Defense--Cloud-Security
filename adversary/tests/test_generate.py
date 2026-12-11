@@ -193,6 +193,54 @@ class GeneratorTests(unittest.TestCase):
             self.assertTrue(rows)
             self.assertTrue(all(r["status"] == 0 and r["error"] == "client_network_error" for r in rows))
 
+    def test_truncated_body_is_recorded_not_fatal(self):
+        # A dropped connection mid-body raises http.client.IncompleteRead, which is not an
+        # OSError. It must not escape send() and lose the whole run's output.
+        from http.client import IncompleteRead
+
+        class Truncated(io.BytesIO):
+            def read(self, *_):
+                raise IncompleteRead(b"{")
+
+        class TruncatingOpener(FakeOpener):
+            """Truncates the body of one route: as a 403 HTTPError or as a 2xx response."""
+
+            def __init__(self, route, as_error):
+                super().__init__()
+                self.route, self.as_error = route, as_error
+
+            def open(self, req, timeout=None):
+                route = req.full_url.split("lab.example", 1)[1]
+                if route == self.route and self.as_error:
+                    raise HTTPError(req.full_url, 403, "Forbidden", dict(self.headers), Truncated())
+                response = super().open(req, timeout)
+                if route == self.route:
+                    response.read = Truncated().read
+                return response
+
+        for route, as_error, status in (("/cart", True, 403), ("/checkout", False, 200)):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as temp:
+                out = Path(temp)
+                _live(out, TruncatingOpener(route, as_error), runs=2, sessions=2, bot_level=0,
+                      reservation_attempts=1)
+                self.assertTrue((out / "manifest.json").exists())
+                rows = [r for r in _rows(out, "requests.jsonl") if r["route"] == route]
+                self.assertTrue(rows)
+                self.assertTrue(all(r["status"] == status and r["error"] == "client_truncated_body"
+                                    and r["cf_request_id"] == "cf-abc" for r in rows), rows)
+
+        class BadStatusOpener(FakeOpener):
+            def open(self, req, timeout=None):
+                from http.client import BadStatusLine
+                raise BadStatusLine("garbage")
+
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            _live(out, BadStatusOpener(), runs=2, sessions=2, bot_level=0, reservation_attempts=1)
+            rows = _rows(out, "requests.jsonl")
+            self.assertTrue(rows)
+            self.assertTrue(all(r["status"] == 0 and r["error"] == "client_network_error" for r in rows))
+
     def test_manifest_v2_fields(self):
         with tempfile.TemporaryDirectory() as temp:
             manifest, _ = _live(Path(temp) / "live", runs=2, sessions=2, bot_level=2, reservation_attempts=2)
