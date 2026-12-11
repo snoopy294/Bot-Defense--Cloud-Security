@@ -1,8 +1,8 @@
 """Summarize joined experiment runs per condition and calibrate thresholds from baseline.
 
 Bot success = an actor completed at least one checkout (HTTP 200). Human false
-positive = a human actor had at least one request denied by a defense (WAF BLOCK,
-or the app's reservation_limit / session_too_new). Sold-out is not a defense.
+positive = a human actor had at least one request denied by a defense (WAF BLOCK or
+an edge 403, or the app's reservation_limit / session_too_new). Sold-out is not a defense.
 """
 from __future__ import annotations
 
@@ -29,7 +29,10 @@ def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float] | Non
 
 
 def defense_denied(row: dict) -> bool:
-    return row.get("waf_action") == "BLOCK" or row.get("error") in DEFENSE_ERRORS
+    # A 403 is a WAF block even when its WAF log row was missing from the join: the app
+    # never answers 403, and WAF's default block response is CloudFront's 403.
+    return (row.get("waf_action") == "BLOCK" or row.get("status") == 403
+            or row.get("error") in DEFENSE_ERRORS)
 
 
 def _rate(successes: int, n: int) -> dict:

@@ -39,6 +39,15 @@ def test_false_positive_only_counts_defense_denials():
     assert humans["false_positive_rate"]["value"] == 0.5
 
 
+def test_edge_403_counts_as_denied_without_a_waf_match():
+    # The app never answers 403, and a WAF BLOCK is CloudFront's default 403. If the WAF log
+    # row was not delivered before the join, waf_action is None but the block still happened.
+    assert defense_denied(_row("h", "/cart", 1, 403, waf_action=None))
+    assert not defense_denied(_row("h", "/cart", 1, 0, waf_action=None, error="client_timeout"))
+    joined = [_row("h1", "/products", 0, 200), _row("h1", "/cart", 3, 403, waf_action=None)]
+    assert summarize(joined)["by_label"]["human"]["false_positive_rate"]["value"] == 1.0
+
+
 def test_bot_success_and_orders():
     joined = [_bot("b1", "/products", 0, 200), _bot("b1", "/cart", 1, 201), _bot("b1", "/checkout", 2, 200),
               _bot("b1", "/cart", 3, 201), _bot("b1", "/checkout", 4, 200),
