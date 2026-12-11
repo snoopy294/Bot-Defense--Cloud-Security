@@ -57,7 +57,7 @@ Read the plan before applying. Expect only creates for `module.app`, `module.log
 ```powershell
 ./scripts/dev.ps1 -Action apply
 $cf  = terraform -chdir=infra/envs/dev output -raw cloudfront_domain_name
-$api = terraform -chdir=infra/envs/dev output -raw app_api_endpoint
+$api = (terraform -chdir=infra/envs/dev output -raw app_api_endpoint).TrimEnd('/')  # verify wants a bare origin
 $logsBucket = terraform -chdir=infra/envs/dev output -raw logs_bucket_name
 ```
 
