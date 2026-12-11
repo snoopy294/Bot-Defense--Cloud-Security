@@ -5,24 +5,13 @@ param(
     [string]$Profile = 'botdef'
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'botdef-credentials.ps1')
 $labRoot = Join-Path $PSScriptRoot '../infra/envs/lab'
-# Older Terraform AWS providers cannot read aws-login profiles directly.
-# Keep exported temporary credentials in this process only; never print/save them.
-$credentialNames = @('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_REGION')
-$previousEnvironment = @{}
-foreach ($name in $credentialNames) {
-    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-}
-Push-Location $labRoot
-try {
-    if ($Action -notin @('init', 'output')) {
-        $labCredentials = aws configure export-credentials --profile $Profile --region us-east-1 --format process | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0 -or -not $labCredentials.AccessKeyId) { throw 'AWS login expired or unavailable. Run aws login --profile botdef.' }
-        $env:AWS_ACCESS_KEY_ID = $labCredentials.AccessKeyId
-        $env:AWS_SECRET_ACCESS_KEY = $labCredentials.SecretAccessKey
-        $env:AWS_SESSION_TOKEN = $labCredentials.SessionToken
-        $env:AWS_REGION = 'us-east-1'
-    }
+$terraformAction = {
+    # Success is terraform's exit code. Under 'Stop', a caller that redirects stderr
+    # (2>&1, a log pipeline) turns any stderr line into a terminating error, which once
+    # killed a destroy midway and left a stale state lock.
+    $ErrorActionPreference = 'Continue'
     switch ($Action) {
         'init'    { terraform init -input=false -lockfile=readonly }
         'plan'    { terraform plan -input=false '-out=lab.tfplan' }
@@ -31,10 +20,15 @@ try {
         'output'  { terraform output }
     }
     if ($LASTEXITCODE -ne 0) { throw "Terraform $Action failed; inspect the output above." }
-} finally {
-    foreach ($name in $credentialNames) {
-        [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+}
+Push-Location $labRoot
+try {
+    # The lab uses local state: init and output need no AWS credentials.
+    if ($Action -in @('init', 'output')) {
+        & $terraformAction
+    } else {
+        Invoke-WithBotdefCredentials -Profile $Profile -Body $terraformAction
     }
-    $labCredentials = $null
+} finally {
     Pop-Location
 }

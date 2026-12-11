@@ -34,3 +34,31 @@ variable "permissions_boundary_arn" {
   type        = string
   default     = null
 }
+
+variable "enforce_custom_rules" {
+  description = "Block (true) or Count (false) for the protected-route-requires-session and session-rate-limit rules. The ip-rate-backstop rule always counts."
+  type        = bool
+  default     = false
+}
+
+variable "session_rate_limit" {
+  description = "Requests per session_id cookie per rate_window_seconds before session-rate-limit matches."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.session_rate_limit >= 10
+    error_message = "session_rate_limit must be at least 10 (the AWS WAF minimum)."
+  }
+}
+
+variable "rate_window_seconds" {
+  description = "Evaluation window for session-rate-limit, in seconds."
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = contains([60, 120, 300, 600], var.rate_window_seconds)
+    error_message = "rate_window_seconds must be one of 60, 120, 300, 600."
+  }
+}

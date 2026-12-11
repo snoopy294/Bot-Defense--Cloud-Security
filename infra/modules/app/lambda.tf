@@ -87,7 +87,10 @@ resource "aws_lambda_function" "cart" {
   #checkov:skip=CKV_AWS_117:Accepted — see note above aws_lambda_function.authorizer.
   #checkov:skip=CKV_AWS_50:Accepted — see note above aws_lambda_function.authorizer.
   environment {
-    variables = local.common_env
+    variables = merge(local.common_env, {
+      MAX_RESERVATIONS_PER_SESSION = tostring(var.max_reservations_per_session)
+      MIN_SESSION_AGE_SECONDS      = tostring(var.min_session_age_seconds)
+    })
   }
 }
 

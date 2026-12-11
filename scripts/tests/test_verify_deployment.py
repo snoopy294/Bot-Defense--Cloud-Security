@@ -1,10 +1,12 @@
+import json
 from argparse import Namespace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from scripts.verify_deployment import partition_filter, query_count, verify
+from scripts import verify_deployment
+from scripts.verify_deployment import TelemetryMissing, partition_filter, query_count, verify
 
 
 def options(**kwargs):
@@ -16,7 +18,8 @@ def options(**kwargs):
 
 
 class Session:
-    def __init__(self, origin_status=403):
+    def __init__(self, origin_status=403, cf_id="cf-probe"):
+        self.cf_id = cf_id
         self.headers = {}
         self.cookies = []
         self.calls = []
@@ -39,7 +42,10 @@ class Session:
             body = {"reservation_id": "reservation"}
         elif url.endswith("/checkout"):
             body = {"order_id": "same-order"}
-        return SimpleNamespace(status_code=status, headers={"apigw-requestid": "probe-request"}, json=lambda: body)
+        headers = {"apigw-requestid": "probe-request"}
+        if self.cf_id:
+            headers["x-amz-cf-id"] = self.cf_id
+        return SimpleNamespace(status_code=status, headers=headers, json=lambda: body)
 
 
 class Athena:
@@ -55,6 +61,9 @@ class Athena:
 
     def get_query_results(self, **kwargs):
         return {"ResultSet": {"Rows": [{"Data": []}, {"Data": [{"VarCharValue": "1"}]}]}}
+
+    def stop_query_execution(self, **kwargs):
+        pass
 
 
 def test_complete_smoke_requires_all_three_telemetry_sources():
@@ -91,6 +100,61 @@ def test_query_failure_does_not_claim_telemetry_success():
             return {"QueryExecution": {"Status": {"State": "FAILED"}}}
     with pytest.raises(RuntimeError, match="failed"):
         verify(options(), Session(), Failed())
+
+
+def test_verify_matches_waf_on_cloudfront_request_id():
+    athena = Athena()
+    verify(options(), Session(), athena)
+    waf = [q for q in athena.queries if "FROM waf_logs" in q]
+    assert len(waf) == 1
+    assert "httprequest.requestid = 'cf-probe'" in waf[0]
+    assert "httprequest.uri" not in waf[0]
+
+
+def test_verify_requires_cloudfront_request_id():
+    athena = Athena()
+    with pytest.raises(RuntimeError, match="CloudFront request ID"):
+        verify(options(), Session(cf_id=None), athena)
+    assert not athena.queries
+
+
+def test_verify_rejects_unsafe_cloudfront_request_id():
+    athena = Athena()
+    with pytest.raises(ValueError):
+        verify(options(), Session(cf_id="x' OR '1'='1"), athena)
+    assert not athena.queries
+
+
+def test_missing_telemetry_names_the_tables():
+    class Zero(Athena):
+        def get_query_results(self, **kwargs):
+            return {"ResultSet": {"Rows": [{"Data": []}, {"Data": [{"VarCharValue": "0"}]}]}}
+    with pytest.raises(TelemetryMissing) as caught:
+        verify(options(timeout=30), Session(), Zero(), poll_seconds=0, deadline_seconds=0.05)
+    assert caught.value.missing == ["app_logs", "apigw_logs", "waf_logs"]
+
+
+def test_main_reports_missing_tables_without_secrets(tmp_path, monkeypatch, capsys):
+    def fail(args):
+        raise TelemetryMissing(["waf_logs"], {"app_logs": 1, "apigw_logs": 1, "waf_logs": 0})
+    monkeypatch.setattr(verify_deployment, "verify", fail)
+    out = tmp_path / "report.json"
+    code = verify_deployment.main(["--edge", "https://edge.example", "--origin", "https://origin.example",
+                                   "--acknowledge-owned-target", "--output", str(out)])
+    assert code == 1
+    report = json.loads(out.read_text())
+    assert report["status"] == "failed"
+    assert report["error_type"] == "TelemetryMissing"
+    assert report["missing"] == ["waf_logs"]
+    assert report["telemetry"] == {"app_logs": 1, "apigw_logs": 1, "waf_logs": 0}
+
+
+def test_main_reports_missing_cloudfront_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify_deployment, "verify", lambda args: verify(args, Session(cf_id=None), Athena()))
+    out = tmp_path / "report.json"
+    verify_deployment.main(["--edge", "https://edge.example", "--origin", "https://origin.example",
+                            "--acknowledge-owned-target", "--product-id", "test", "--output", str(out)])
+    assert json.loads(out.read_text())["error_code"] == "missing_cloudfront_request_id"
 
 
 def test_partition_filter_spans_midnight():

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+import threading
 
 import boto3
 import pytest
 from moto import mock_aws
+from moto.dynamodb.models import DynamoDBBackend
 
 
 @pytest.fixture(autouse=True)
@@ -70,3 +72,23 @@ def admin_secret(aws):
     client = boto3.client("ssm", region_name="us-east-1")
     client.put_parameter(Name="/botdef/admin-secret", Value="test-secret", Type="SecureString")
     return "test-secret"
+
+
+@pytest.fixture
+def serialized_transactions(monkeypatch):
+    """Serialize moto's transact_write_items for concurrency tests.
+
+    moto checks conditions and writes without a lock, and a cancelled
+    transaction restores a whole-table snapshot, so racing threads can both
+    pass a condition or erase each other's commits. Real DynamoDB
+    transactions are serializable; this models the store, while the handler
+    calls still race each other.
+    """
+    lock = threading.Lock()
+    original = DynamoDBBackend.transact_write_items
+
+    def serialized(self, *args, **kwargs):
+        with lock:
+            return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(DynamoDBBackend, "transact_write_items", serialized)
