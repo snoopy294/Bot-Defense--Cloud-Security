@@ -76,3 +76,16 @@ def test_cloudfront_origin_is_a_bare_hostname():
     value = re.search(r"^\s*value\s*=\s*(.+)$", block, re.M).group(1).strip()
     assert "invoke_url" not in value, value
     assert value == 'trimprefix(aws_apigatewayv2_api.app.api_endpoint, "https://")', value
+
+
+def test_terraform_wrappers_judge_success_by_exit_code():
+    # Under the scripts' top-level 'Stop', a caller that redirects stderr turns a
+    # terraform warning into a terminating error mid-run (a destroy once died this
+    # way and left a stale state lock). The terraform block must opt out and rely on
+    # $LASTEXITCODE instead.
+    for path in ("scripts/dev.ps1", "scripts/lab.ps1"):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        start = text.index("$terraformAction = {")
+        block = text[start:text.index("switch ($Action)", start)]
+        assert "$ErrorActionPreference = 'Continue'" in block, path
+        assert "if ($LASTEXITCODE -ne 0) { throw" in text[start:], path

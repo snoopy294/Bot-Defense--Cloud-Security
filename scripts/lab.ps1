@@ -8,6 +8,10 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'botdef-credentials.ps1')
 $labRoot = Join-Path $PSScriptRoot '../infra/envs/lab'
 $terraformAction = {
+    # Success is terraform's exit code. Under 'Stop', a caller that redirects stderr
+    # (2>&1, a log pipeline) turns any stderr line into a terminating error, which once
+    # killed a destroy midway and left a stale state lock.
+    $ErrorActionPreference = 'Continue'
     switch ($Action) {
         'init'    { terraform init -input=false -lockfile=readonly }
         'plan'    { terraform plan -input=false '-out=lab.tfplan' }

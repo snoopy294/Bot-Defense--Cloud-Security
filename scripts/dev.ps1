@@ -28,6 +28,10 @@ if ($Action -in @('plan', 'destroy') -and -not $Condition) {
 $devRoot = Join-Path $PSScriptRoot '../infra/envs/dev'
 $varFile = "-var-file=conditions/$Condition.tfvars"
 $terraformAction = {
+    # Success is terraform's exit code. Under 'Stop', a caller that redirects stderr
+    # (2>&1, a log pipeline) turns any stderr line into a terminating error, which once
+    # killed a destroy midway and left a stale state lock.
+    $ErrorActionPreference = 'Continue'
     switch ($Action) {
         'init'    { terraform init -input=false '-backend-config=backend.hcl' -lockfile=readonly }
         'plan'    { terraform plan -input=false $varFile '-out=dev.tfplan' }
