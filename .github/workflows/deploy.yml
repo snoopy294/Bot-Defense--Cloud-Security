@@ -68,7 +68,8 @@ jobs:
             -backend-config="key=envs/dev/terraform.tfstate" \
             -backend-config="region=us-east-1" \
             -backend-config="dynamodb_table=$TF_STATE_LOCK_TABLE" \
-            -backend-config="encrypt=true"
+            -backend-config="encrypt=true" \
+            -backend-config="kms_key_id=$TF_VAR_state_kms_key_arn"
       - name: Terraform plan
         run: terraform plan -input=false -out=tfplan
       # Full-stack deployment is explicit; routine pushes never create resources.

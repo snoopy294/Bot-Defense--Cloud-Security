@@ -5,3 +5,6 @@ key            = "envs/dev/terraform.tfstate"
 region         = "us-east-1"
 dynamodb_table = "botdef-tflock"
 encrypt        = true
+# Without kms_key_id the backend sends SSE AES256 explicitly and skips the bootstrap CMK;
+# the state bucket policy now refuses such writes.
+kms_key_id     = "REPLACE_WITH_STATE_KMS_KEY_ARN"

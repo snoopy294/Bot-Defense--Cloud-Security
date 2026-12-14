@@ -96,3 +96,23 @@ def test_waf_sampling_disabled_everywhere():
     text = (ROOT / "infra/modules/waf/web_acl.tf").read_text(encoding="utf-8")
     values = re.findall(r"sampled_requests_enabled\s*=\s*(\w+)", text)
     assert values and set(values) == {"false"}, values
+
+
+def test_state_backend_selects_cmk():
+    # encrypt = true without kms_key_id makes the S3 backend send SSE AES256 explicitly,
+    # overriding the bucket's CMK default (observed 2026-12-14 on envs/dev/terraform.tfstate).
+    outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
+    backend_hcl = outputs[outputs.index('output "backend_hcl"'):]
+    assert re.search(r'kms_key_id\s*=\s*"\$\{aws_kms_key\.state\.arn\}"', backend_hcl)
+    example = (ROOT / "infra/envs/dev/backend.hcl.example").read_text(encoding="utf-8")
+    assert re.search(r'^kms_key_id\s*=\s*"REPLACE_WITH_STATE_KMS_KEY_ARN"', example, re.M)
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    assert '-backend-config="kms_key_id=$TF_VAR_state_kms_key_arn"' in deploy
+
+    main = (ROOT / "infra/bootstrap/main.tf").read_text(encoding="utf-8")
+    policy = main[main.index('resource "aws_s3_bucket_policy" "state_tls_only"'):]
+    policy = policy[:policy.find('\nresource "', 1)]
+    assert '"DenyStateWritesWithoutCmk"' in policy
+    assert re.search(r'StringNotEqualsIfExists\s*=\s*\{\s*"s3:x-amz-server-side-encryption-aws-kms-key-id"\s*=\s*aws_kms_key\.state\.arn', policy)
+    assert re.search(r'"s3:x-amz-server-side-encryption"\s*=\s*"aws:kms"', policy)
+    assert '"s3:PutObject"' in policy

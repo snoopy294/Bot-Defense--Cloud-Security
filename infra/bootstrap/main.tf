@@ -134,6 +134,42 @@ resource "aws_s3_bucket_policy" "state_tls_only" {
         "${aws_s3_bucket.state.arn}/*",
       ]
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        # State must be written with the bootstrap CMK. A backend with `encrypt = true` but no
+        # kms_key_id sends SSE AES256 explicitly, overriding the bucket default. Writes only:
+        # older AES256 object versions stay readable. A PutObject with no SSE headers falls
+        # back to the bucket default (this CMK) and is allowed.
+        Sid       = "DenyStateWritesWithoutCmk"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.state.arn}/*"
+        Condition = {
+          StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = aws_kms_key.state.arn }
+        }
+      },
+      {
+        Sid       = "DenyStateWritesWithOtherSse"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.state.arn}/*"
+        Condition = {
+          StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+        }
+      },
+      {
+        # aws:kms with no key id would select the AWS-managed aws/s3 key.
+        Sid       = "DenyStateWritesWithImplicitKmsKey"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.state.arn}/*"
+        Condition = {
+          StringEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+          Null         = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "true" }
+        }
     }]
   })
 }
