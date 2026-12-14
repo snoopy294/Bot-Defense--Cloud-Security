@@ -16,6 +16,12 @@ def aws_credentials():
     os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
 
 
+@pytest.fixture(autouse=True)
+def origin_mode(monkeypatch):
+    # Handler tests call the authorizer directly, as the direct-to-API lab does.
+    monkeypatch.setenv("ORIGIN_MODE", "direct_lab")
+
+
 @pytest.fixture
 def aws(aws_credentials):
     with mock_aws():

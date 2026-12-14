@@ -16,6 +16,12 @@ locals {
     ORDERS_TABLE       = aws_dynamodb_table.orders.name
     ADMIN_SECRET_PARAM = var.admin_secret_param_name
   }
+  # The authorizer's origin mode is explicit: with ORIGIN_MODE unset, or cloudfront without a
+  # secret, it denies instead of silently allowing direct API access.
+  authorizer_origin_env = var.direct_lab_access ? { ORIGIN_MODE = "direct_lab" } : {
+    ORIGIN_MODE   = "cloudfront"
+    ORIGIN_SECRET = var.origin_secret
+  }
 }
 
 # Lambda scan-finding tradeoffs accepted for all 5 functions below (authorizer, catalog, cart,
@@ -47,7 +53,7 @@ resource "aws_lambda_function" "authorizer" {
   #checkov:skip=CKV_AWS_117:Accepted — see note above.
   #checkov:skip=CKV_AWS_50:Accepted — see note above.
   environment {
-    variables = merge(local.common_env, var.direct_lab_access ? {} : { ORIGIN_SECRET = var.origin_secret })
+    variables = merge(local.common_env, local.authorizer_origin_env)
   }
 }
 

@@ -22,8 +22,10 @@ The thing we defend: a tiny limited-stock store (Lambda + API Gateway + DynamoDB
   validates the complete supplied product list before clearing orders/reservations.
 - Catalog listing consumes all DynamoDB query pages. Reservation stock reclamation
   remains deferred: reset inventory between experiments.
-- When `ORIGIN_SECRET` is configured, the authorizer rejects requests without matching
-  `X-Origin-Verify` before session access. Terraform supplies the secret at CloudFront.
+- The authorizer's `ORIGIN_MODE` is explicit. `cloudfront` rejects, before session access, any
+  request without an `X-Origin-Verify` header matching `ORIGIN_SECRET` (and rejects everything
+  if the secret is empty). `direct_lab` skips the check (the temporary lab only). Any other value,
+  or none, rejects every request. Terraform sets both from `direct_lab_access`.
 - Application logs contain SHA-256 session digests under `session_id`, never raw cookie
   tokens. Apply the same digest when correlating independently generated labels.
 

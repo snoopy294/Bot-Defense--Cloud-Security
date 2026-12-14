@@ -123,9 +123,10 @@ by skip comment rather than code change, and why:
   origin, which adds cost/complexity with no benefit at this lab's scale.
 - **CKV_AWS_374** (geo restriction disabled) — `geo_restriction { restriction_type = "none" }` is
   intentional per the design spec's Global Constraints, not an oversight.
-- **CKV_AWS_174** (TLS version check) — false positive: `minimum_protocol_version` is already
-  pinned to `TLSv1.2_2021`, but checkov doesn't evaluate that setting when
-  `cloudfront_default_certificate = true`.
+- **CKV_AWS_174** (TLS version check) — accepted, not a false positive: with
+  `cloudfront_default_certificate = true` CloudFront ignores `minimum_protocol_version`, so the
+  viewer TLS policy is CloudFront's default-certificate policy (AWS reports `TLSv1`). A TLS 1.2
+  floor needs a custom domain and ACM certificate, which this lab does not use.
 - **CKV2_AWS_42** (no custom SSL certificate) — no custom domain/ACM certificate for this lab;
   uses the CloudFront default certificate.
 - **CKV2_AWS_32** (no response headers policy) — this distribution proxies a JSON API, not a

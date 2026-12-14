@@ -34,12 +34,24 @@ def _extract_session_id(event: dict) -> str | None:
     return None
 
 
+def _origin_allowed(event: dict) -> bool:
+    """ORIGIN_MODE=cloudfront requires the X-Origin-Verify secret; direct_lab skips the check.
+
+    Anything else, including an unset mode, denies: a misdeployed function fails closed.
+    """
+    mode = os.environ.get("ORIGIN_MODE")
+    if mode == "direct_lab":
+        return True
+    if mode != "cloudfront":
+        return False
+    secret = os.environ.get("ORIGIN_SECRET") or ""
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    return bool(secret) and hmac.compare_digest(headers.get("x-origin-verify", "").encode(), secret.encode())
+
+
 def handler(event: dict, context) -> dict:
     start = time.time()
-    origin_secret = os.environ.get("ORIGIN_SECRET")
-    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
-    if origin_secret is not None and (not origin_secret or not hmac.compare_digest(
-            headers.get("x-origin-verify", "").encode(), origin_secret.encode())):
+    if not _origin_allowed(event):
         return {"isAuthorized": False}
     session_id = _extract_session_id(event)
     request_id = event.get("requestContext", {}).get("requestId")

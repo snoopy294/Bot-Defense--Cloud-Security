@@ -63,6 +63,7 @@ def test_origin_rejection_happens_before_storage(monkeypatch):
     module = importlib.import_module("authorizer.handler")
     table = Mock(side_effect=AssertionError("must not touch storage"))
     monkeypatch.setattr(module, "_table", table)
+    monkeypatch.setenv("ORIGIN_MODE", "cloudfront")
     monkeypatch.setenv("ORIGIN_SECRET", "expected")
     for headers in ({}, {"x-origin-verify": "wrong"}):
         assert authorize({"headers": headers}, None) == {"isAuthorized": False}
@@ -72,6 +73,7 @@ def test_origin_rejection_happens_before_storage(monkeypatch):
 
 
 def test_origin_correct_secret_allows_session(tables, monkeypatch):
+    monkeypatch.setenv("ORIGIN_MODE", "cloudfront")
     monkeypatch.setenv("ORIGIN_SECRET", "expected")
     assert authorize({"headers": {"X-Origin-Verify": "expected"}}, None)["isAuthorized"]
 
