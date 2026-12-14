@@ -280,7 +280,7 @@ data "aws_iam_policy_document" "boundary" {
     sid       = "DenyFoundationRoleChanges"
     effect    = "Deny"
     actions   = ["iam:*"]
-    resources = [local.deploy_role_arn, local.operator_role_arn]
+    resources = [local.deploy_role_arn, local.operator_role_arn, local.plan_role_arn]
   }
 
   statement {
