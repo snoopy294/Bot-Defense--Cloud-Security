@@ -256,13 +256,13 @@ Order matters. Do this **after** Task 5 is applied (the foundation root owns the
 
 **Files:** Modify `infra/envs/foundation/main.tf` (OIDC `allowed_refs`), `.github/workflows/deploy.yml`. Test `scripts/tests/test_infra_static.py`.
 
-- [ ] **Step 1: Write the failing test** `test_deploy_uses_protected_environment`: the `deploy.yml` terraform job sets `environment: dev`, and the foundation root passes `allowed_refs = ["environment:dev"]`.
-- [ ] **Step 2:** Implement and run the test (PASS). Split the job in two. `plan`: no `environment`, read-only role, uploads `tfplan` as an artifact. `apply`: `environment: dev`, needs plan, downloads the same artifact. Decision: keep one role for now but trust only `environment:dev`, so a plain run on `main` gets no credentials. A separate read-only plan role is a follow-up; note it in the README.
-- [ ] **Step 3 (operator, outward-facing, confirm first):**
+- [x] **Step 1: Write the failing test** `test_deploy_uses_protected_environment`: the `deploy.yml` terraform job sets `environment: dev`, and the foundation root passes `allowed_refs = ["environment:dev"]`.
+- [x] **Step 2:** Implement and run the test (PASS). Split the job in two. `plan`: no `environment`, read-only role, uploads `tfplan` as an artifact. `apply`: `environment: dev`, needs plan, downloads the same artifact. Decision: keep one role for now but trust only `environment:dev`, so a plain run on `main` gets no credentials. A separate read-only plan role is a follow-up; note it in the README.
+- [x] **Step 3 (operator, outward-facing, confirm first):**
   - `gh api -X PUT repos/snoopy294/Bot-Defense--Cloud-Security/environments/dev` with `deployment_branch_policy={protected_branches:true,custom_branch_policies:false}` and the user as required reviewer.
   - Add a ruleset on `main`: require a PR, require status checks (`project-checks`, the iac-scan job names), block force-push and deletion. No approval count, since this is a solo repo.
 - [ ] **Step 4 (operator):** Apply the foundation root (trust update). Dispatch `deploy-dev` with `apply=false`: the plan job succeeds, and apply waits for review.
-- [ ] **Step 5:** Commit `ci: gate dev applies behind a protected environment`.
+- [x] **Step 5:** Commit `ci: gate dev applies behind a protected environment`.
 
 ---
 
@@ -286,4 +286,5 @@ Every step in Tasks 0-12 is done; Task 13 waits for this branch to merge.
   - **Deviation:** the dev stack was down, so applying dev's `removed {}` blocks would also have created the whole stack (plan: 84 to add). Instead the five foundation addresses were dropped with `terraform state rm`, which has the same effect as `destroy = false`. The dev plan afterwards shows 84 to add, 0 to change, 0 to destroy and no foundation resources.
 - **Task 5 step 6:** simulator under the deploy role: `wafv2:DeleteWebACL` on `other` → implicitDeny, on `botdef-x` → allowed; `iam:DeleteOpenIDConnectProvider` → explicitDeny; `s3:PutObject` on the foundation state → implicitDeny (on the dev state → allowed).
 - **Operator access:** `botdef-operator` has a console password and a passkey. The `aws login` session satisfies `aws:MultiFactorAuthPresent`, so no `mfa_serial`; role chaining caps each assume at 1 h (`duration_seconds = 3600`). Profiles: `botdef-admin` (root, bootstrap and foundation only), `botdef-user`, `botdef` (the role). Verified: reads work, self-modification is denied, dev plan runs.
+- **Task 13 deviation (decided before implementing):** Step 2's split, with a credential-free `plan` job, can't work with a single role that trusts only `environment:dev`, because the plan job would get no credentials. Trusting both jobs would hand the unreviewed job write power. So one `terraform` job runs in `environment: dev`, and every run, plan-only included, waits for approval. The split returns with a read-only plan role (follow-up).
 - **Task 6 on live data:** re-summarizing 2026-12-11 with the fixed summarizer leaves every headline number unchanged. All 36 enforced bot denials are `app` (reservation limit); none are WAF or inferred; the human false-positive rate stays 0%.

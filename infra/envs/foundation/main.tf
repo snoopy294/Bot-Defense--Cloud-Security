@@ -317,10 +317,13 @@ resource "aws_iam_policy" "boundary" {
 }
 
 module "github_oidc" {
-  source                   = "../../modules/iam-oidc"
-  github_repo              = var.github_repo
-  role_name                = local.deploy_role_name
-  github_sub_repo          = var.github_oidc_sub_repo
+  source          = "../../modules/iam-oidc"
+  github_repo     = var.github_repo
+  role_name       = local.deploy_role_name
+  github_sub_repo = var.github_oidc_sub_repo
+  # Only jobs in the protected `dev` environment (reviewer approval, main only) get
+  # credentials; the old ref:refs/heads/main subject is no longer trusted.
+  allowed_refs             = ["environment:dev"]
   permissions_policy_json  = data.aws_iam_policy_document.deploy.json
   permissions_boundary_arn = aws_iam_policy.boundary.arn
 }

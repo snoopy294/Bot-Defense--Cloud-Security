@@ -27,6 +27,10 @@ jobs:
   terraform:
     needs: checks
     if: github.ref == 'refs/heads/main'
+    # The deploy role trusts only this environment, which needs a reviewer's approval and
+    # accepts only main. No run gets AWS credentials, plan included, until it is approved.
+    # Plan and apply share the job until a separate read-only plan role exists.
+    environment: dev
     runs-on: ubuntu-latest
     permissions:
       contents: read
