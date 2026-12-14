@@ -350,3 +350,14 @@ def test_foundation_root_is_validated_in_ci():
     assert "infra/envs/foundation" in scan
     wrapper = (ROOT / "scripts/dev.ps1").read_text(encoding="utf-8")
     assert re.search(r"ValidateSet\('dev', 'foundation'\)", wrapper)
+
+
+def test_deploy_uses_protected_environment():
+    # The deploy role trusts only the protected `dev` environment, so no workflow run gets
+    # AWS credentials until a reviewer approves it (F2). A plain run on main gets none.
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    job = deploy.split("\n  terraform:\n", 1)[1]
+    assert re.search(r"^    environment: dev$", job, re.M), "terraform job must run in environment dev"
+    foundation = (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
+    module = re.search(r'module "github_oidc" \{(.*?)\n\}', foundation, re.S).group(1)
+    assert re.search(r'allowed_refs\s*=\s*\["environment:dev"\]', module), module

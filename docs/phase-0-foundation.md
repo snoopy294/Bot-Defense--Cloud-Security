@@ -114,8 +114,16 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
 2. In the repo: **Settings → Secrets and variables → Actions → Variables**, add the repository
    variables `AWS_ROLE_ARN` (the foundation's `github_actions_role_arn` output),
    `TF_STATE_BUCKET`, `TF_STATE_LOCK_TABLE`, `TF_STATE_KMS_KEY_ARN` and `BUDGET_ALERT_EMAIL`.
-3. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch,
-   with a condition) assumes the role via OIDC. Confirm there are **zero** access keys stored anywhere.
+3. **Settings → Environments**: create `dev`, with yourself as a required reviewer and a
+   deployment branch policy that allows only `main`. The deploy role trusts only the
+   `environment:dev` subject, so a workflow outside this environment gets no credentials.
+4. **Settings → Rules → Rulesets**: protect `main`. Require a pull request and the
+   `project-checks` status checks (`test`, `scan`), and block force-pushes and deletion.
+5. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch,
+   with a condition) waits for your approval in the `dev` environment, then assumes the role
+   via OIDC. Plan-only runs wait too: plan and apply share one job and one role. A separate
+   read-only plan role, so plans run without approval, is a follow-up. Confirm there are
+   **zero** access keys stored anywhere.
 
 ## 4. Deploy and cleanup matrix
 
