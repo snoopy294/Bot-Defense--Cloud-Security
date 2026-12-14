@@ -116,3 +116,46 @@ def test_state_backend_selects_cmk():
     assert re.search(r'StringNotEqualsIfExists\s*=\s*\{\s*"s3:x-amz-server-side-encryption-aws-kms-key-id"\s*=\s*aws_kms_key\.state\.arn', policy)
     assert re.search(r'"s3:x-amz-server-side-encryption"\s*=\s*"aws:kms"', policy)
     assert '"s3:PutObject"' in policy
+
+
+def _variable_block(path: str, name: str) -> str:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    start = text.index(f'variable "{name}"')
+    end = text.find('\nvariable "', start + 1)
+    return text[start:end if end != -1 else None]
+
+
+def test_condition_variables_have_no_default():
+    # A deploy that names no condition must fail at plan, not silently apply baseline over enforced.
+    for name in ("enforce_custom_rules", "max_reservations_per_session", "min_session_age_seconds"):
+        block = _variable_block("infra/envs/dev/variables.tf", name)
+        assert not re.search(r"^\s*default\s*=", block, re.M), name
+
+
+def test_numeric_limits_require_integers():
+    # type = number accepts 1.5; the cart Lambda then fails int("1.5") at request time.
+    cases = [("infra/envs/dev/variables.tf", n) for n in
+             ("max_reservations_per_session", "min_session_age_seconds", "session_rate_limit")]
+    cases += [("infra/modules/app/variables.tf", "max_reservations_per_session"),
+              ("infra/modules/app/variables.tf", "min_session_age_seconds"),
+              ("infra/modules/waf/variables.tf", "session_rate_limit")]
+    for path, name in cases:
+        block = _variable_block(path, name)
+        assert f"floor(var.{name}) == var.{name}" in block, (path, name)
+
+
+def test_region_pinned():
+    block = _variable_block("infra/envs/dev/variables.tf", "region")
+    assert 'var.region == "us-east-1"' in block
+
+
+def test_ci_deploy_requires_condition():
+    text = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    inputs = text[text.index("inputs:"):text.index("permissions:")]
+    cond = inputs[inputs.index("condition:"):]
+    cond = cond[:re.search(r"\n {6}\w+:|\Z", cond[1:]).end()]
+    assert "type: choice" in cond and "required: true" in cond, cond
+    assert re.search(r"options:\s*\[\s*baseline\s*,\s*enforced\s*\]", cond), cond
+    assert "default:" not in cond, cond
+    assert "CONDITION: ${{ inputs.condition }}" in text
+    assert '-var-file="conditions/$CONDITION.tfvars"' in text

@@ -47,8 +47,8 @@ variable "session_rate_limit" {
   default     = 30
 
   validation {
-    condition     = var.session_rate_limit >= 10
-    error_message = "session_rate_limit must be at least 10 (the AWS WAF minimum)."
+    condition     = var.session_rate_limit >= 10 && floor(var.session_rate_limit) == var.session_rate_limit
+    error_message = "session_rate_limit must be a whole number of at least 10 (the AWS WAF minimum)."
   }
 }
 

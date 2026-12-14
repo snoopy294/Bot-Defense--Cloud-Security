@@ -3,6 +3,11 @@ name: deploy-dev
 on:
   workflow_dispatch:
     inputs:
+      condition:
+        description: "Experiment condition to deploy (infra/envs/dev/conditions/<condition>.tfvars)"
+        type: choice
+        options: [baseline, enforced]
+        required: true
       apply:
         description: "Apply the full dev stack (billable WAF and analytics); false only plans"
         type: boolean
@@ -71,7 +76,19 @@ jobs:
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=$TF_VAR_state_kms_key_arn"
       - name: Terraform plan
-        run: terraform plan -input=false -out=tfplan
+        env:
+          CONDITION: ${{ inputs.condition }}
+        run: terraform plan -input=false -var-file="conditions/$CONDITION.tfvars" -out=tfplan
+      - name: Summarize experiment controls in the plan
+        run: |
+          {
+            echo "### Condition: $CONDITION"
+            echo '```'
+            terraform show -no-color tfplan | grep -E 'enforce|max_reservations|min_session_age|session_rate|action' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CONDITION: ${{ inputs.condition }}
       # Full-stack deployment is explicit; routine pushes never create resources.
       - name: Terraform apply
         if: inputs.apply

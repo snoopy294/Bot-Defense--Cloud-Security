@@ -53,8 +53,8 @@ variable "max_reservations_per_session" {
   default     = 0
 
   validation {
-    condition     = var.max_reservations_per_session >= 0 && var.max_reservations_per_session <= 100
-    error_message = "max_reservations_per_session must be between 0 and 100."
+    condition     = var.max_reservations_per_session >= 0 && var.max_reservations_per_session <= 100 && floor(var.max_reservations_per_session) == var.max_reservations_per_session
+    error_message = "max_reservations_per_session must be a whole number between 0 and 100."
   }
 }
 
@@ -64,8 +64,8 @@ variable "min_session_age_seconds" {
   default     = 0
 
   validation {
-    condition     = var.min_session_age_seconds >= 0 && var.min_session_age_seconds <= 3600
-    error_message = "min_session_age_seconds must be between 0 and 3600."
+    condition     = var.min_session_age_seconds >= 0 && var.min_session_age_seconds <= 3600 && floor(var.min_session_age_seconds) == var.min_session_age_seconds
+    error_message = "min_session_age_seconds must be a whole number between 0 and 3600."
   }
 }
 

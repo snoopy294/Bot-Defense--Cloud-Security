@@ -13,7 +13,10 @@ the report gives bot checkout success and human false positives for each conditi
 | Per-session reservation cap (`max_reservations_per_session`) | cart Lambda | off | 1 |
 | Minimum session age (`min_session_age_seconds`) | cart Lambda | off | 3 s (calibrate) |
 
-The conditions are `infra/envs/dev/conditions/{baseline,enforced}.tfvars`. Run every command
+The conditions are `infra/envs/dev/conditions/{baseline,enforced}.tfvars`. The condition
+variables have no defaults, so every plan names one: `dev.ps1 -Condition`, or the required
+`condition` input of the `deploy-dev` workflow. A plan without one fails with "No value for
+required variable". Run every command
 from the repository root in PowerShell. Use one date stamp for the whole day:
 
 ```powershell
