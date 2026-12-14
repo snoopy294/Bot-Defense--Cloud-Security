@@ -74,7 +74,7 @@ Found or confirmed by the 2026-12-13 engineering review and accepted for a lab:
 - The catalog returns all items in one response; it is sized for small seeds.
 - The experiment's controls stop single-session bots only; session-cycling bots and
   distributed (multi-IP) attacks are out of reach of this one-IP lab
-  ([results](docs/live-defense-results-2026-12-07.md#limitations)).
+  ([2026-12-07](docs/live-defense-results-2026-12-07.md#limitations), replicated [2026-12-11](docs/live-defense-results-2026-12-11.md)).
 - Viewer TLS follows CloudFront's default-certificate policy; a TLS 1.2 floor needs a custom
   domain and ACM certificate.
 - No CloudTrail trail; the 90-day Event history is the audit source
