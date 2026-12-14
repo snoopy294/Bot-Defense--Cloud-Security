@@ -194,8 +194,13 @@ $allJoins = (Get-ChildItem experiment/results/$date -Directory -Filter "join-$da
 python -m experiment.summarize --input $allJoins --output experiment/results/$date/summary
 ```
 
-In the enforced condition `apigw_match_rate` is below 1.0 by design: requests the WAF
-blocks never reach API Gateway. `waf_match_rate` should still be 1.0.
+`apigw_match_rate` counts only requests the WAF did not block (a blocked request never reaches
+API Gateway), so it should be 1.0 in both conditions, as should `waf_match_rate`.
+
+Denials are split by kind (`denials_by_kind`): `waf` (WAF BLOCK), `app` (reservation_limit,
+session_too_new) and `edge_inferred` (a 403 with no WAF and no API Gateway log row). A 403 that
+API Gateway answered behind a WAF ALLOW is the Lambda authorizer (missing origin header, invalid
+session) and is not counted as a defense. Checkout replays (`ordered_retry`) are not new orders.
 
 `summary/summary.md` is the result: per-strategy bot checkout success and orders per bot,
 baseline against enforced, human false-positive rate with 95% Wilson intervals, and which

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from experiment.summarize import (calibrate, defense_denied, load_join, main, render_markdown,
+from experiment.summarize import (calibrate, defense_denied, denial_kind, load_join, main, render_markdown,
                                   summarize, wilson)
 
 
@@ -176,3 +176,31 @@ def test_markdown_rounds_calibration_seconds():
     assert "POST /cart 37.312 s" in text
     result["bot"]["max_time_from_fresh_session_to_cart"] = None
     assert "POST /cart None s" not in render_markdown({"conditions": {"baseline": summarize(joined)}, "calibration": result})
+
+def test_apigw_403_with_waf_allow_is_not_a_denial():
+    # The Lambda authorizer (missing origin header, invalid session cookie) makes API Gateway
+    # answer 403 behind a WAF ALLOW. That is not a defense in either condition.
+    row = {**_row("h", "/cart", 1, 403), "apigw_status": 403}
+    assert denial_kind(row) is None
+    assert not defense_denied(row)
+
+
+def test_unmatched_edge_403_is_inferred():
+    row = {**_row("h", "/cart", 1, 403, waf_action=None), "apigw_status": None}
+    assert denial_kind(row) == "edge_inferred"
+    assert denial_kind(_row("h", "/cart", 1, 403, waf_action="BLOCK")) == "waf"
+    assert denial_kind(_row("h", "/cart", 1, 429, error="reservation_limit")) == "app"
+
+
+def test_denials_by_kind_counts_actors():
+    joined = [_row("h1", "/cart", 1, 403, waf_action="BLOCK"), _row("h1", "/cart", 2, 403, waf_action="BLOCK"),
+              _row("h2", "/cart", 1, 429, error="session_too_new")]
+    humans = summarize(joined)["by_label"]["human"]
+    assert humans["denials_by_kind"] == {"waf": 1, "app": 1}
+
+
+def test_checkout_replay_is_one_order():
+    joined = [_bot("b", "/checkout", 1, 200), {**_bot("b", "/checkout", 2, 200), "app_outcome": "ordered_retry"}]
+    bots = summarize(joined)["by_label"]["bot"]
+    assert bots["orders"] == 1
+    assert bots["actors_with_order"] == 1

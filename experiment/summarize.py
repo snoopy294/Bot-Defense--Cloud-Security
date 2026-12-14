@@ -1,8 +1,12 @@
 """Summarize joined experiment runs per condition and calibrate thresholds from baseline.
 
-Bot success = an actor completed at least one checkout (HTTP 200). Human false
-positive = a human actor had at least one request denied by a defense (WAF BLOCK or
-an edge 403, or the app's reservation_limit / session_too_new). Sold-out is not a defense.
+Bot success = an actor completed at least one checkout (HTTP 200); an idempotent
+checkout replay (app outcome ordered_retry) is the same order, not a new one. Human false
+positive = a human actor had at least one request denied by a defense: a WAF BLOCK, the
+app's reservation_limit / session_too_new, or a 403 with neither a WAF nor an API Gateway
+log row (inferred edge block). API Gateway itself answers 403 when the Lambda authorizer
+denies (missing origin header, invalid session); behind a WAF ALLOW that is not a defense.
+Sold-out is not a defense.
 """
 from __future__ import annotations
 
@@ -28,11 +32,28 @@ def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float] | Non
     return max(0.0, centre - margin), min(1.0, centre + margin)
 
 
+def denial_kind(row: dict) -> str | None:
+    """Which defense denied this request, or None.
+
+    "edge_inferred" is a 403 that matched no WAF row and no API Gateway row: most likely a
+    WAF block whose log row was missing. A 403 with an API Gateway row came from the
+    authorizer, which is not one of the experiment's defenses.
+    """
+    if row.get("waf_action") == "BLOCK":
+        return "waf"
+    if row.get("error") in DEFENSE_ERRORS:
+        return "app"
+    if row.get("status") == 403 and row.get("waf_action") is None and row.get("apigw_status") is None:
+        return "edge_inferred"
+    return None
+
+
 def defense_denied(row: dict) -> bool:
-    # A 403 is a WAF block even when its WAF log row was missing from the join: the app
-    # never answers 403, and WAF's default block response is CloudFront's 403.
-    return (row.get("waf_action") == "BLOCK" or row.get("status") == 403
-            or row.get("error") in DEFENSE_ERRORS)
+    return denial_kind(row) is not None
+
+
+def _is_order(row: dict) -> bool:
+    return row["route"] == "/checkout" and row["status"] == 200 and row.get("app_outcome") != "ordered_retry"
 
 
 def _rate(successes: int, n: int) -> dict:
@@ -50,8 +71,12 @@ def _actors(rows: list[dict]) -> dict[tuple, list[dict]]:
 
 def _stats(actors: dict[tuple, list[dict]], label: str) -> dict:
     n = len(actors)
-    with_order = sum(any(r["route"] == "/checkout" and r["status"] == 200 for r in h) for h in actors.values())
+    with_order = sum(any(_is_order(r) for r in h) for h in actors.values())
     denied = sum(any(defense_denied(r) for r in h) for h in actors.values())
+    denials_by_kind: dict[str, int] = defaultdict(int)
+    for history in actors.values():
+        for kind in {k for r in history if (k := denial_kind(r))}:
+            denials_by_kind[kind] += 1
     would_block: dict[str, int] = defaultdict(int)
     for history in actors.values():
         for rule in {rule for r in history for rule in (r.get("waf_count_rules") or [])}:
@@ -60,10 +85,11 @@ def _stats(actors: dict[tuple, list[dict]], label: str) -> dict:
     return {
         "actors": n,
         "reservations": sum(r["route"] == "/cart" and r["status"] == 201 for r in all_rows),
-        "orders": sum(r["route"] == "/checkout" and r["status"] == 200 for r in all_rows),
+        "orders": sum(_is_order(r) for r in all_rows),
         "actors_with_order": with_order,
         "checkout_success_rate": _rate(with_order, n),
         "actors_denied": denied,
+        "denials_by_kind": dict(denials_by_kind),
         "false_positive_rate": _rate(denied, n) if label == "human" else None,
         "would_block": dict(would_block),
     }
