@@ -49,7 +49,7 @@ jobs:
             terraform -chdir="$root" validate
           done
       - name: Checkov
-        uses: bridgecrewio/checkov-action@a8664e3a0549367977f0cda990a34311835c87c0 # v12
+        uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12
         with:
           directory: infra/
           framework: terraform
