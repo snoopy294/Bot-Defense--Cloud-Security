@@ -38,7 +38,7 @@ if ($Root -eq 'foundation') {
 . (Join-Path $PSScriptRoot 'botdef-credentials.ps1')
 $rootDir = Join-Path $PSScriptRoot "../infra/envs/$Root"
 $planFile = "$Root.tfplan"
-$planArgs = if ($Root -eq 'dev') { @("-var-file=conditions/$Condition.tfvars") } else { @() }
+$planArgs = if ($Root -eq 'dev') { @('-var-file', "conditions/$Condition.tfvars") } else { @() }
 $terraformAction = {
     # Success is terraform's exit code. Under 'Stop', a caller that redirects stderr
     # (2>&1, a log pipeline) turns any stderr line into a terminating error, which once
@@ -46,7 +46,7 @@ $terraformAction = {
     $ErrorActionPreference = 'Continue'
     switch ($Action) {
         'init'    { terraform init -input=false '-backend-config=backend.hcl' -lockfile=readonly }
-        'plan'    { terraform plan -input=false @planArgs "-out=$planFile" }
+        'plan'    { terraform plan -input=false @planArgs '-out' $planFile }
         'apply'   { terraform apply -input=false $planFile }
         # Interactive confirmation. Dev only (refused for the foundation above).
         'destroy' { terraform destroy @planArgs }

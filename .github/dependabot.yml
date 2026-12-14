@@ -9,6 +9,10 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: terraform
+    directory: /infra/envs/foundation
+    schedule:
+      interval: weekly
+  - package-ecosystem: terraform
     directory: /infra/envs/lab
     schedule:
       interval: weekly
