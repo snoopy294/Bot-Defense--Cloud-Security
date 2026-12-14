@@ -250,3 +250,17 @@ def test_delivery_alarms_exist():
         for key in ("alarm_actions", "ok_actions"):
             assert re.search(rf"{key}\s*=\s*\[aws_sns_topic\.", alarm), key
         assert re.search(r'treat_missing_data\s*=\s*"notBreaching"', alarm)
+
+
+def test_app_archive_excludes_local_secrets_and_bytecode():
+    text = (ROOT / "infra/modules/app/lambda.tf").read_text(encoding="utf-8")
+    archive = text[text.index('data "archive_file" "app"'):text.index("\nlocals {")]
+    for pattern in ('"**/.env"', '"**/.env.*"', '".venv/**"', '"**/*.pyc"'):
+        assert pattern in archive, pattern
+
+
+def test_dependabot_covers_python_and_all_terraform_roots():
+    text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+    assert re.search(r"package-ecosystem: pip\s*\n\s*directory: /\s*\n", text)
+    for root in ("/infra/envs/dev", "/infra/envs/lab", "/infra/bootstrap"):
+        assert f"directory: {root}\n" in text, root

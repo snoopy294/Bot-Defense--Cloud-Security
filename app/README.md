@@ -20,14 +20,27 @@ The thing we defend: a tiny limited-stock store (Lambda + API Gateway + DynamoDB
   and can be retried. Expired unconsumed reservations return 410.
 - Invalid JSON, missing identifiers and invalid reset products return 400. Admin reset
   validates the complete supplied product list before clearing orders/reservations.
-- Catalog listing consumes all DynamoDB query pages. Reservation stock reclamation
-  remains deferred: reset inventory between experiments.
+- Stock is **consumed at reservation**. An expired, unpurchased reservation does not return
+  its unit; an admin reset is the only reclamation, so reset inventory between experiments.
+  Reclamation for a persistent store (not built): a DynamoDB Stream on the reservations
+  table's TTL deletes feeding a Lambda that increments stock with a condition on a
+  `drop_generation` match, so each expired hold is returned exactly once and never into a
+  later drop.
+- The catalog returns every item in one response (it drains all DynamoDB query pages) and is
+  sized for seeds under 100 items. Pagination (`limit` plus an opaque cursor) is a prerequisite
+  for larger inventory.
 - The authorizer's `ORIGIN_MODE` is explicit. `cloudfront` rejects, before session access, any
   request without an `X-Origin-Verify` header matching `ORIGIN_SECRET` (and rejects everything
   if the secret is empty). `direct_lab` skips the check (the temporary lab only). Any other value,
   or none, rejects every request. Terraform sets both from `direct_lab_access`.
 - Application logs contain SHA-256 session digests under `session_id`, never raw cookie
   tokens. Apply the same digest when correlating independently generated labels.
+
+## Runtime dependencies
+
+The Lambda package contains only this directory's code. `boto3` comes from the Lambda
+python3.12 runtime, so its version is AWS's choice and is not recorded here; pin and bundle an
+SDK if a feature ever depends on a specific version.
 
 ## Local verification
 

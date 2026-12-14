@@ -2,9 +2,12 @@ data "archive_file" "app" {
   type        = "zip"
   source_dir  = "${path.module}/../../../app"
   output_path = "${path.module}/build/app.zip"
+  # The package is built by exclusion, so anything local under app/ ships unless listed here:
+  # keep env files, virtualenvs and bytecode out.
   excludes = concat(
     ["tests", ".pytest_cache", "requirements.txt", "pytest.ini", "README.md"],
-    tolist(fileset("${path.module}/../../../app", "**/__pycache__/**"))
+    flatten([for pattern in ["**/__pycache__/**", "**/.env", "**/.env.*", ".venv/**", "**/*.pyc"] :
+    tolist(fileset("${path.module}/../../../app", pattern))])
   )
 }
 

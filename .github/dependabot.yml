@@ -8,3 +8,17 @@ updates:
     directory: /infra/envs/dev
     schedule:
       interval: weekly
+  - package-ecosystem: terraform
+    directory: /infra/envs/lab
+    schedule:
+      interval: weekly
+  - package-ecosystem: terraform
+    directory: /infra/bootstrap
+    schedule:
+      interval: weekly
+  # Dev/test tooling (requirements-dev.in -> requirements-dev.lock). The Lambda package
+  # ships no SDK; it runs on the python3.12 runtime's bundled boto3.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
