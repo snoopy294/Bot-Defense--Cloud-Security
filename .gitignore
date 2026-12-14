@@ -78,3 +78,6 @@ Thumbs.db
 # ---- Live experiment outputs (raw log exports, joined datasets) ----
 experiment/results/
 experiment/raw/
+
+# ---- SOC analyst outputs ----
+soc/out/
