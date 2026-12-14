@@ -16,29 +16,6 @@ locals {
   )
 }
 
-# The foundation root adopted these (infra/envs/foundation/imports.tf). Forget
-# them here without destroying them; apply the foundation root first.
-removed {
-  from = module.github_oidc
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = aws_iam_policy.boundary
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = aws_budgets_budget.zero_spend
-  lifecycle {
-    destroy = false
-  }
-}
-
 # ---------------------------------------------------------------------------
 # Phase 1: the "drop" target app that later phases attack, log, and defend.
 # ---------------------------------------------------------------------------
