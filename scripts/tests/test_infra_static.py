@@ -212,3 +212,41 @@ def test_cwl_trust_has_source_condition():
     trust = text[text.index('data "aws_iam_policy_document" "cwl_to_firehose_trust"'):text.index('resource "aws_iam_role" "cwl_to_firehose"')]
     assert re.search(r'variable\s*=\s*"aws:SourceArn"', trust)
     assert 'arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:*' in trust
+
+
+def test_athena_scan_cutoff():
+    block = _resource_block("infra/modules/logging/glue.tf", "aws_athena_workgroup", "analytics")
+    assert re.search(r"bytes_scanned_cutoff_per_query\s*=\s*1073741824\b", block)
+
+
+def _alarm_blocks(text: str) -> list[str]:
+    starts = [m.start() for m in re.finditer(r'resource "aws_cloudwatch_metric_alarm"', text)]
+    return [text[s:text.find('\nresource "', s + 1) if text.find('\nresource "', s + 1) != -1 else None]
+            for s in starts]
+
+
+def test_delivery_alarms_exist():
+    text = (ROOT / "infra/modules/logging/alarms.tf").read_text(encoding="utf-8")
+    assert 'resource "aws_sns_topic"' in text
+    assert re.search(r'resource "aws_sns_topic_subscription"[^}]*protocol\s*=\s*"email"', text, re.S)
+    alarms = _alarm_blocks(text)
+    freshness = [a for a in alarms if '"DeliveryToS3.DataFreshness"' in a]
+    assert len(freshness) == 1 and "for_each" in freshness[0], "one freshness alarm per stream"
+    f = freshness[0]
+    assert 'namespace           = "AWS/Firehose"' in f or re.search(r'namespace\s*=\s*"AWS/Firehose"', f)
+    for pattern in (r'statistic\s*=\s*"Maximum"', r"threshold\s*=\s*900\b", r"period\s*=\s*300\b",
+                    r"evaluation_periods\s*=\s*1\b", r'comparison_operator\s*=\s*"GreaterThanThreshold"'):
+        assert re.search(pattern, f), pattern
+    for stream in ("aws_kinesis_firehose_delivery_stream.app_logs.name",
+                   "aws_kinesis_firehose_delivery_stream.apigw_logs.name", "var.waf_delivery_stream_name"):
+        assert stream in text, stream
+    api = [a for a in alarms if '"5xx"' in a]
+    assert len(api) == 1
+    for pattern in (r'namespace\s*=\s*"AWS/ApiGateway"', r'statistic\s*=\s*"Sum"', r"threshold\s*=\s*5\b",
+                    r"period\s*=\s*300\b", r"evaluation_periods\s*=\s*2\b",
+                    r'comparison_operator\s*=\s*"GreaterThanOrEqualToThreshold"'):
+        assert re.search(pattern, api[0]), pattern
+    for alarm in alarms:
+        for key in ("alarm_actions", "ok_actions"):
+            assert re.search(rf"{key}\s*=\s*\[aws_sns_topic\.", alarm), key
+        assert re.search(r'treat_missing_data\s*=\s*"notBreaching"', alarm)

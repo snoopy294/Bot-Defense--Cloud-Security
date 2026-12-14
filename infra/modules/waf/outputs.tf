@@ -7,3 +7,8 @@ output "web_acl_arn" {
   description = "ARN of the WAF Web ACL protecting the CloudFront distribution."
   value       = aws_wafv2_web_acl.app.arn
 }
+
+output "delivery_stream_name" {
+  description = "Name of the WAF log Firehose stream, alarmed on by the logging module."
+  value       = aws_kinesis_firehose_delivery_stream.waf_logs.name
+}

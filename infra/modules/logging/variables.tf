@@ -18,3 +18,18 @@ variable "permissions_boundary_arn" {
   type        = string
   default     = null
 }
+
+variable "alert_email" {
+  description = "Email subscribed to the delivery-freshness and API 5xx alarms (confirm the subscription email once)."
+  type        = string
+}
+
+variable "waf_delivery_stream_name" {
+  description = "Name of the WAF log Firehose stream (module.waf.delivery_stream_name), watched for stale delivery."
+  type        = string
+}
+
+variable "api_id" {
+  description = "API Gateway HTTP API id (module.app.api_id), watched for 5xx bursts."
+  type        = string
+}

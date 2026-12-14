@@ -107,6 +107,17 @@ data "aws_iam_policy_document" "deploy" {
     ]
   }
 
+  # Alerting (infra/modules/logging/alarms.tf): botdef-* topics and alarms only.
+  statement {
+    sid = "ProjectAlerting"
+    actions = ["sns:*", "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms",
+    "cloudwatch:ListTagsForResource", "cloudwatch:TagResource", "cloudwatch:UntagResource"]
+    resources = [
+      "arn:aws:sns:${var.region}:${local.account_id}:botdef-*",
+      "arn:aws:cloudwatch:${var.region}:${local.account_id}:alarm:botdef-*",
+    ]
+  }
+
   statement {
     sid       = "ProjectBudgets"
     actions   = ["budgets:*"]
@@ -321,6 +332,9 @@ module "logging" {
   permissions_boundary_arn = aws_iam_policy.boundary.arn
   app_log_group_names      = module.app.app_log_group_names
   apigw_log_group_name     = module.app.access_log_group_name
+  api_id                   = module.app.api_id
+  waf_delivery_stream_name = module.waf.delivery_stream_name
+  alert_email              = var.budget_alert_email
 }
 
 # ---------------------------------------------------------------------------

@@ -85,3 +85,17 @@ WHERE a.year = '<yyyy>' AND a.month = '<mm>' AND a.day = '<dd>';
   built-in functionality, not a custom transform.
 - No Glue crawler — schema is static and defined directly in Terraform.
 - 30-day log retention, no Glacier tiering — not needed for an actively destroyed dev environment.
+
+## Alerts and audit (added 2026-12-14)
+
+- `infra/modules/logging/alarms.tf` emails `budget_alert_email` (topic `botdef-alerts-<env>`)
+  when any of the three delivery streams (app, apigw, WAF) holds records for over 15 minutes
+  without delivering them to S3 (`DeliveryToS3.DataFreshness`), and when API Gateway answers five
+  or more 5xx in each of two consecutive 5-minute periods. Confirm the SNS subscription email
+  after the first apply, or no alert arrives.
+- The Athena workgroup cancels any query that would scan more than 1 GiB
+  (`bytes_scanned_cutoff_per_query`).
+- Management audit: this lab has no CloudTrail trail. The free 90-day CloudTrail **Event
+  history** is the audit source for API calls made by the deploy role and the operator. A
+  durable trail would need its own bucket that the deploy role cannot write or delete, which
+  this lab does not justify.

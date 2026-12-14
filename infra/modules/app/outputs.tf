@@ -47,3 +47,8 @@ output "api_domain_name" {
 output "products_table_name" {
   value = aws_dynamodb_table.products.name
 }
+
+output "api_id" {
+  description = "HTTP API id, the dimension of its CloudWatch metrics."
+  value       = aws_apigatewayv2_api.app.id
+}
