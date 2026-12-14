@@ -36,6 +36,7 @@ locals {
 # are random, so there is no name to scope on. A few account-level reads and the
 # log-delivery calls behind HTTP API access logs only accept "*".
 # ---------------------------------------------------------------------------
+#trivy:ignore:AWS-0345 s3:* (statement ProjectBuckets) is resource-scoped to botdef-logs-* buckets only.
 data "aws_iam_policy_document" "deploy" {
   #checkov:skip=CKV_AWS_111:Accepted — write access on "*" is limited to API Gateway/CloudFront (random ids) and the log-delivery calls HTTP API access logging requires; capped by the botdef permissions boundary.
   #checkov:skip=CKV_AWS_356:Accepted — same as above, plus account-level List/Describe reads.
