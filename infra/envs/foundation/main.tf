@@ -24,7 +24,7 @@ locals {
 
   project_roles_arn = "arn:aws:iam::${local.account_id}:role/botdef-*"
 
-  # Bootstrap defaults: state_bucket_prefix = "botdef-tfstate", lock_table_name = "botdef-tflock".
+  # Bootstrap default: state_bucket_prefix = "botdef-tfstate".
   state_bucket_arn = "arn:aws:s3:::botdef-tfstate-${local.account_id}"
 }
 
@@ -123,8 +123,9 @@ data "aws_iam_policy_document" "deploy" {
     resources = ["arn:aws:s3:::botdef-logs-*", "arn:aws:s3:::botdef-logs-*/*"]
   }
 
-  # Remote state: the dev state object only. The foundation and bootstrap state
-  # stay out of reach, so CI can't rewrite what manages its own role.
+  # Remote state: the dev state object and its S3 lock file only. The foundation
+  # and bootstrap state stay out of reach, so CI can't rewrite what manages its
+  # own role.
   statement {
     sid       = "StateBucketList"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
@@ -132,12 +133,15 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   statement {
-    sid       = "StateObjects"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${local.state_bucket_arn}/envs/dev/terraform.tfstate"]
+    sid     = "StateObjects"
+    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [
+      "${local.state_bucket_arn}/envs/dev/terraform.tfstate",
+      "${local.state_bucket_arn}/envs/dev/terraform.tfstate.tflock",
+    ]
   }
 
-  # App tables + the botdef-tflock state lock table (and their indexes).
+  # App tables (and their indexes).
   statement {
     sid       = "ProjectTables"
     actions   = ["dynamodb:*"]

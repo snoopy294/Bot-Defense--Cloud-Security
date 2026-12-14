@@ -10,11 +10,6 @@ output "state_kms_key_arn" {
   value       = aws_kms_key.state.arn
 }
 
-output "lock_table" {
-  description = "Name of the DynamoDB table used for state locking."
-  value       = aws_dynamodb_table.lock.name
-}
-
 output "region" {
   description = "Region the backend lives in."
   value       = var.region
@@ -26,7 +21,7 @@ output "backend_hcl" {
     bucket         = "${aws_s3_bucket.state.id}"
     key            = "envs/dev/terraform.tfstate"
     region         = "${var.region}"
-    dynamodb_table = "${aws_dynamodb_table.lock.name}"
+    use_lockfile   = true
     encrypt        = true
     kms_key_id     = "${aws_kms_key.state.arn}"
   EOT
