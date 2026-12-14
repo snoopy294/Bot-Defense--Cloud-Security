@@ -12,3 +12,8 @@ output "operator_role_arn" {
   description = "Role the botdef-operator user assumes (with MFA) for local dev-root and experiment runs: set it as role_arn in the botdef AWS profile."
   value       = aws_iam_role.operator.arn
 }
+
+output "github_actions_plan_role_arn" {
+  description = "Set this as the AWS_PLAN_ROLE_ARN variable in the GitHub repo: the read-only role deploy-dev's plan job assumes."
+  value       = aws_iam_role.github_plan.arn
+}

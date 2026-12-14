@@ -32,12 +32,12 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 | Root | Applied by | State key | Owns |
 | --- | --- | --- | --- |
 | `infra/bootstrap` | admin, once | local | state bucket, lock table, state KMS key |
-| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy role, operator user + role, permissions boundary, budget |
+| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, budget |
 | `infra/envs/dev` | CI (`deploy-dev`) or the operator (`scripts/dev.ps1`) | `envs/dev/terraform.tfstate` | the experiment stack: app, logging, WAF + CloudFront |
 
 The split keeps CI away from what governs CI. The deploy role can write only the dev state
 object, and the boundary explicitly denies every bounded role any action on the OIDC provider,
-the deploy and operator roles, and the boundary itself. A compromised workflow, or a dev
+the deploy, plan and operator roles, and the boundary itself. A compromised workflow, or a dev
 `destroy`, cannot touch the foundation.
 
 ### 2a. Bootstrap the remote state backend (one-time)
@@ -113,17 +113,21 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
 1. Create the GitHub repo (matching `github_repo` in the foundation tfvars) and push this code.
 2. In the repo: **Settings → Secrets and variables → Actions → Variables**, add the repository
    variables `AWS_ROLE_ARN` (the foundation's `github_actions_role_arn` output),
+   `AWS_PLAN_ROLE_ARN` (`github_actions_plan_role_arn`),
    `TF_STATE_BUCKET`, `TF_STATE_LOCK_TABLE`, `TF_STATE_KMS_KEY_ARN` and `BUDGET_ALERT_EMAIL`.
 3. **Settings → Environments**: create `dev`, with yourself as a required reviewer and a
    deployment branch policy that allows only `main`. The deploy role trusts only the
    `environment:dev` subject, so a workflow outside this environment gets no credentials.
 4. **Settings → Rules → Rulesets**: protect `main`. Require a pull request and the
    `project-checks` status checks (`test`, `scan`), and block force-pushes and deletion.
-5. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch,
-   with a condition) waits for your approval in the `dev` environment, then assumes the role
-   via OIDC. Plan-only runs wait too: plan and apply share one job and one role. A separate
-   read-only plan role, so plans run without approval, is a follow-up. Confirm there are
-   **zero** access keys stored anywhere.
+5. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch
+   from `main`, with a condition) plans first with the read-only plan role, no approval needed:
+   that role trusts only `ref:refs/heads/main`, has `ReadOnlyAccess` capped by the boundary,
+   may decrypt state but not write it, and is denied the app secret, table items and request
+   logs. The plan runs with `-lock=false` because the role can't write the lock table. With
+   `apply` set, the `apply` job then waits for your approval in the `dev` environment, assumes
+   the deploy role, plans again with the lock, and applies. Confirm there are **zero** access
+   keys stored anywhere.
 
 ## 4. Deploy and cleanup matrix
 

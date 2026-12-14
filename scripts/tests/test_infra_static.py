@@ -263,7 +263,7 @@ def test_app_archive_excludes_local_secrets_and_bytecode():
 def test_dependabot_covers_python_and_all_terraform_roots():
     text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
     assert re.search(r"package-ecosystem: pip\s*\n\s*directory: /\s*\n", text)
-    for root in ("/infra/envs/dev", "/infra/envs/lab", "/infra/bootstrap"):
+    for root in ("/infra/envs/dev", "/infra/envs/foundation", "/infra/envs/lab", "/infra/bootstrap"):
         assert f"directory: {root}\n" in text, root
 
 
@@ -342,7 +342,7 @@ def test_boundary_denies_foundation_changes():
     denies = [s for s in statements if re.search(r'effect\s*=\s*"Deny"', s)]
     assert any(re.search(r'"iam:\*OpenIDConnectProvider\*"', s) for s in denies)
     roles = [s for s in denies if re.search(r'actions\s*=\s*\["iam:\*"\]', s)]
-    assert roles and "local.deploy_role_arn" in roles[0] and "local.operator_role_arn" in roles[0]
+    assert roles and all(f"local.{r}_role_arn" in roles[0] for r in ("deploy", "operator", "plan"))
 
 
 def test_foundation_root_is_validated_in_ci():
@@ -353,14 +353,47 @@ def test_foundation_root_is_validated_in_ci():
 
 
 def test_deploy_uses_protected_environment():
-    # The deploy role trusts only the protected `dev` environment, so no workflow run gets
-    # AWS credentials until a reviewer approves it (F2). A plain run on main gets none.
-    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    job = deploy.split("\n  terraform:\n", 1)[1]
-    assert re.search(r"^    environment: dev$", job, re.M), "terraform job must run in environment dev"
+    # The deploy role trusts only the protected `dev` environment, so nothing changes the
+    # stack until a reviewer approves it (F2). Plans use a separate read-only role.
+    import yaml
+
+    deploy = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    jobs = deploy["jobs"]
+    plan, apply = jobs["plan"], jobs["apply"]
+    assert apply.get("environment") == "dev" and "inputs.apply" in apply["if"]
+    assert "environment" not in plan
+
+    def steps(job):
+        return "\n".join(str(s.get("run", "")) + str(s.get("with", "")) for s in job["steps"])
+    assert "vars.AWS_ROLE_ARN" in steps(apply) and "terraform apply" in steps(apply)
+    assert "vars.AWS_PLAN_ROLE_ARN" in steps(plan) and "vars.AWS_ROLE_ARN" not in steps(plan)
+    assert "terraform apply" not in steps(plan) and "-lock=false" in steps(plan)
+    # Only the apply job holds the deploy role; every other job is credential-free or read-only.
+    for name, job in jobs.items():
+        if name != "apply":
+            assert "AWS_ROLE_ARN }}" not in str(job), name
+
     foundation = (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
     module = re.search(r'module "github_oidc" \{(.*?)\n\}', foundation, re.S).group(1)
     assert re.search(r'allowed_refs\s*=\s*\["environment:dev"\]', module), module
+
+
+def test_plan_role_is_read_only_and_main_only():
+    path = "infra/envs/foundation/ci_plan.tf"
+    text = (ROOT / path).read_text(encoding="utf-8")
+    trust = "\n".join(_policy_statements(path, "plan_trust"))
+    assert ':ref:refs/heads/main"]' in trust and "StringEquals" in trust and "StringLike" not in trust
+    role = _resource_block(path, "aws_iam_role", "github_plan")
+    assert "permissions_boundary = aws_iam_policy.boundary.arn" in role
+    attachments = re.findall(r'policy_arn\s*=\s*"([^"]+)"', text)
+    assert attachments == ["arn:aws:iam::aws:policy/ReadOnlyAccess"], attachments
+    denies = "\n".join(_policy_statements(path, "plan_permissions"))
+    for action in ("ssm:GetParameter*", "dynamodb:Scan", "s3:GetObject*", "s3:PutObject", "kms:Encrypt"):
+        assert f'"{action}"' in denies, action
+    # The only allow beyond ReadOnlyAccess ∩ boundary: decrypting state with the state key.
+    allows = [s for s in _policy_statements(path, "plan_permissions") if not re.search(r'effect\s*=\s*"Deny"', s)]
+    assert len(allows) == 1 and 'resources = [var.state_kms_key_arn]' in allows[0], allows
+    assert re.search(r'actions\s*=\s*\["kms:Decrypt", "kms:DescribeKey"\]', allows[0]), allows
 
 
 def test_required_checks_run_on_every_pull_request():
