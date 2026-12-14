@@ -104,10 +104,11 @@ def test_state_backend_selects_cmk():
     outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
     backend_hcl = outputs[outputs.index('output "backend_hcl"'):]
     assert re.search(r'kms_key_id\s*=\s*"\$\{aws_kms_key\.state\.arn\}"', backend_hcl)
-    example = (ROOT / "infra/envs/dev/backend.hcl.example").read_text(encoding="utf-8")
-    assert re.search(r'^kms_key_id\s*=\s*"REPLACE_WITH_STATE_KMS_KEY_ARN"', example, re.M)
+    for root in ("dev", "foundation"):
+        example = (ROOT / f"infra/envs/{root}/backend.hcl.example").read_text(encoding="utf-8")
+        assert re.search(r'^kms_key_id\s*=\s*"REPLACE_WITH_STATE_KMS_KEY_ARN"', example, re.M), root
     deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    assert '-backend-config="kms_key_id=$TF_VAR_state_kms_key_arn"' in deploy
+    assert '-backend-config="kms_key_id=$TF_STATE_KMS_KEY_ARN"' in deploy
 
     main = (ROOT / "infra/bootstrap/main.tf").read_text(encoding="utf-8")
     policy = main[main.index('resource "aws_s3_bucket_policy" "state_tls_only"'):]
@@ -264,3 +265,88 @@ def test_dependabot_covers_python_and_all_terraform_roots():
     assert re.search(r"package-ecosystem: pip\s*\n\s*directory: /\s*\n", text)
     for root in ("/infra/envs/dev", "/infra/envs/lab", "/infra/bootstrap"):
         assert f"directory: {root}\n" in text, root
+
+
+def _braced(text: str, start: int) -> str:
+    """The text from start through the brace that closes the first { after start."""
+    depth, i = 0, text.index("{", start)
+    while True:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+        i += 1
+
+
+def _policy_statements(path: str, document: str) -> list[str]:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    doc = _braced(text, text.index(f'data "aws_iam_policy_document" "{document}"'))
+    return [_braced(doc, m.start()) for m in re.finditer(r"^\s*statement\s*\{", doc, re.M)]
+
+
+def test_dev_root_has_no_foundation_resources():
+    for tf in (ROOT / "infra/envs/dev").glob("*.tf"):
+        text = tf.read_text(encoding="utf-8")
+        for decl in ('resource "aws_iam_openid_connect_provider"', 'module "github_oidc"',
+                     'resource "aws_iam_policy" "boundary"', 'resource "aws_budgets_budget"',
+                     'data "aws_iam_policy_document" "deploy"'):
+            assert decl not in text, (tf.name, decl)
+
+
+def test_deploy_policy_scoping():
+    path = "infra/envs/foundation/main.tf"
+    statements = _policy_statements(path, "deploy")
+    assert statements
+    for s in statements:
+        # (a) CI holds no grant on the OIDC provider.
+        assert not re.search(r'"iam:[A-Za-z*]*OpenIDConnectProvider', s), s
+        assert '"iam:*"' not in s
+    # (b) PassRole is its own statement, limited to the services the stack hands roles to.
+    passrole = [s for s in statements if '"iam:PassRole"' in s]
+    assert len(passrole) == 1
+    assert re.search(r'actions\s*=\s*\["iam:PassRole"\]', passrole[0])
+    assert '"iam:PassedToService"' in passrole[0]
+    services = set(re.findall(r'"([a-z]+\.amazonaws\.com)"', passrole[0]))
+    assert services == {"lambda.amazonaws.com", "firehose.amazonaws.com", "logs.amazonaws.com"}, services
+    text = "\n".join(statements)
+    # (c) state objects: the dev state key only.
+    state = [s for s in statements if '"s3:PutObject"' in s and "state_bucket_arn" in s]
+    assert len(state) == 1 and '"${local.state_bucket_arn}/envs/dev/terraform.tfstate"' in state[0]
+    assert '"${local.state_bucket_arn}/*"' not in text
+
+    def writes(prefix):
+        return [s for s in statements if re.search(rf'"{prefix}:\*"', s)]
+    # (d) WAF writes on botdef-* web ACLs (plus the AWS managed rule sets they reference).
+    waf = writes("wafv2")
+    assert len(waf) == 1 and '"arn:aws:wafv2:us-east-1:${local.account_id}:global/*/botdef-*/*"' in waf[0]
+    assert '"*"' not in waf[0]
+    # (e) logs writes on botdef log groups.
+    logs = writes("logs")
+    assert len(logs) == 1
+    for arn in ('"arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/*botdef*"',
+                '"arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/*botdef*:*"'):
+        assert arn in logs[0], arn
+    assert '"*"' not in logs[0]
+    # (f) athena writes on botdef-* workgroups.
+    athena = writes("athena")
+    assert len(athena) == 1 and '"arn:aws:athena:us-east-1:${local.account_id}:workgroup/botdef-*"' in athena[0]
+    assert '"*"' not in athena[0]
+    # API Gateway and CloudFront ids are random, so they stay on "*" (commented).
+    assert any('"apigateway:*"' in s and '"cloudfront:*"' in s and '"*"' in s for s in statements)
+
+
+def test_boundary_denies_foundation_changes():
+    statements = _policy_statements("infra/envs/foundation/main.tf", "boundary")
+    denies = [s for s in statements if re.search(r'effect\s*=\s*"Deny"', s)]
+    assert any(re.search(r'"iam:\*OpenIDConnectProvider\*"', s) for s in denies)
+    roles = [s for s in denies if re.search(r'actions\s*=\s*\["iam:\*"\]', s)]
+    assert roles and "local.deploy_role_arn" in roles[0] and "local.operator_role_arn" in roles[0]
+
+
+def test_foundation_root_is_validated_in_ci():
+    scan = (ROOT / ".github/workflows/iac-scan.yml").read_text(encoding="utf-8")
+    assert "infra/envs/foundation" in scan
+    wrapper = (ROOT / "scripts/dev.ps1").read_text(encoding="utf-8")
+    assert re.search(r"ValidateSet\('dev', 'foundation'\)", wrapper)

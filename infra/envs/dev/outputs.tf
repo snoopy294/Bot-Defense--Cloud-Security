@@ -1,8 +1,3 @@
-output "github_actions_role_arn" {
-  description = "Set this as the AWS_ROLE_ARN variable in the GitHub repo (Settings → Variables)."
-  value       = module.github_oidc.role_arn
-}
-
 output "app_api_endpoint" {
   description = "Origin URL for negative smoke tests. Direct requests must be rejected; use cloudfront_domain_name for the app."
   value       = module.app.api_endpoint

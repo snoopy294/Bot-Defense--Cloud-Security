@@ -27,67 +27,115 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 3. Configure the CLI locally: `aws configure` (or `aws configure sso`). Confirm with
    `aws sts get-caller-identity`.
 
-## 2. Bootstrap the remote state backend (one-time)
+## 2. Three Terraform roots, applied in order
+
+| Root | Applied by | State key | Owns |
+| --- | --- | --- | --- |
+| `infra/bootstrap` | admin, once | local | state bucket, lock table, state KMS key |
+| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy role, operator user + role, permissions boundary, budget |
+| `infra/envs/dev` | CI (`deploy-dev`) or the operator (`scripts/dev.ps1`) | `envs/dev/terraform.tfstate` | the experiment stack: app, logging, WAF + CloudFront |
+
+The split keeps CI away from what governs CI. The deploy role can write only the dev state
+object, and the boundary explicitly denies every bounded role any action on the OIDC provider,
+the deploy and operator roles, and the boundary itself. A compromised workflow, or a dev
+`destroy`, cannot touch the foundation.
+
+### 2a. Bootstrap the remote state backend (one-time)
 
 ```powershell
 cd infra/bootstrap
 terraform init
-terraform apply          # creates the encrypted, versioned state bucket + lock table
+terraform apply          # encrypted, versioned state bucket + lock table + CMK
 terraform output backend_hcl
 ```
 
-Copy that output into `infra/envs/dev/backend.hcl` (use `backend.hcl.example` as the template).
+Copy that output into `infra/envs/foundation/backend.hcl` and `infra/envs/dev/backend.hcl`
+(templates: `backend.hcl.example`). Set `key` to each root's state key from the table above.
 
-## 3. Stand up the dev environment
+### 2b. Apply the foundation root (admin credentials)
 
 ```powershell
-cd ../envs/dev
-copy terraform.tfvars.example terraform.tfvars   # then edit github_repo + email
+cd ../envs/foundation
+copy terraform.tfvars.example terraform.tfvars   # github_repo, email, state_kms_key_arn
 terraform init -backend-config=backend.hcl
 terraform plan
-terraform apply          # creates the GitHub OIDC deploy role + zero-spend budget
-terraform output github_actions_role_arn
+terraform apply
+terraform output             # github_actions_role_arn, operator_role_arn, boundary_policy_arn
 ```
 
-## 4. Wire up GitHub (keyless CI)
+Or `./scripts/dev.ps1 -Root foundation -Action init|plan|apply -Profile <admin profile>`. The
+operator role cannot plan this root, by design: the boundary denies it reads on its own role.
 
-1. Create the GitHub repo (matching `github_repo` in tfvars) and push this code.
-2. In the repo: **Settings → Secrets and variables → Actions → Variables**, add a repository
-   variable `AWS_ROLE_ARN` = the `github_actions_role_arn` output.
-3. Push to `main`. The `iac-security-scan` workflow runs with no credentials; `deploy-dev` assumes
-   the role via OIDC — confirm there are **zero** access keys stored anywhere.
+**Migrating an account where the dev root owned these resources** (before 2026-12-14): the
+foundation's `imports.tf` adopts the OIDC provider, the deploy role and its inline policy, the
+boundary and the budget. Its first plan must show 5 to import, 0 to destroy, in-place updates
+for the narrowed deploy policy and the boundary, and creates for the operator user and role.
+Apply it **before** the dev root. Then the dev root's `removed { destroy = false }` blocks drop
+those addresses from dev state: its plan says they "will no longer be managed", 0 to destroy.
 
-## 5. Tear down between sessions (conserve credits)
+### 2c. Operator access (replaces root for daily work)
+
+1. In the console, as an admin, give the `botdef-operator` user a password and an MFA device.
+   Neither goes through Terraform, so neither reaches state.
+2. `aws login --profile botdef-user` as that user, then point the `botdef` profile at the role:
+   `role_arn = <operator_role_arn>`, `source_profile = botdef-user`, `mfa_serial = <device ARN>`.
+3. `aws sts get-caller-identity --profile botdef` shows `assumed-role/botdef-operator/...`.
+
+The operator role has the deploy policy plus teardown reads, under the same boundary.
+
+### 2d. Stand up the dev stack
 
 ```powershell
-cd infra/envs/dev
-terraform destroy
+cd ../dev
+copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
+./scripts/dev.ps1 -Action init
+./scripts/dev.ps1 -Action plan -Condition baseline
+./scripts/dev.ps1 -Action apply
 ```
 
-The bootstrap backend (S3 + DynamoDB) can stay — it costs effectively nothing (pay-per-request +
-a tiny encrypted bucket) and is needed to track state.
+## 3. Wire up GitHub (keyless CI)
+
+1. Create the GitHub repo (matching `github_repo` in the foundation tfvars) and push this code.
+2. In the repo: **Settings → Secrets and variables → Actions → Variables**, add the repository
+   variables `AWS_ROLE_ARN` (the foundation's `github_actions_role_arn` output),
+   `TF_STATE_BUCKET`, `TF_STATE_LOCK_TABLE`, `TF_STATE_KMS_KEY_ARN` and `BUDGET_ALERT_EMAIL`.
+3. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch,
+   with a condition) assumes the role via OIDC. Confirm there are **zero** access keys stored anywhere.
+
+## 4. Deploy and cleanup matrix
+
+| Action | Removes | Leaves behind |
+| --- | --- | --- |
+| `dev.ps1 -Action destroy -Condition <c>` | everything in the dev root: app, logging, WAF, CloudFront, alarms, the origin secret | foundation; SSM parameter `/botdef/...` admin token (made out of band); old state versions in the bucket; local `infra/modules/app/build/` archives |
+| `terraform destroy` in `infra/envs/foundation` (admin, by hand; the wrapper refuses) | OIDC provider, deploy role, operator user + role, boundary, budget | the operator's console password and MFA device go with the user; state versions; KMS key |
+| `terraform destroy` in `infra/bootstrap` | state bucket (must be empty, versions included), lock table | KMS key in its 7-day pending-deletion window |
+
+Destroy in reverse order: dev, foundation, bootstrap. The bootstrap backend can stay between
+sessions; it costs effectively nothing. Delete the SSM parameter by hand
+(`aws ssm delete-parameter`) and empty `build/` locally if you want no residue.
 
 ## Known tradeoffs (be ready to explain these in an interview)
 
-- **Deploy role breadth:** S3, DynamoDB, Lambda, Firehose, Budgets and Glue are scoped to
-  `botdef-*` ARNs (plus object-only access to the state bucket). API Gateway, CloudFront, WAF,
-  CloudWatch Logs and Athena are still service-wide on `*`, because their Terraform calls need
-  account-level actions. The next step is to scope those per phase.
-- **Permissions boundary (`botdef-permissions-boundary`):** this caps the deploy role and every
-  `botdef-*` role it creates. `iam:CreateRole` is allowed only with this boundary attached. The
-  boundary explicitly denies editing itself, editing the deploy role's policies, boundary or trust,
-  and removing the boundary from any project role. As a result, CI can no longer change the deploy
-  role or the boundary. Those changes must be applied locally with admin credentials.
+- **Deploy role breadth:** S3, DynamoDB, Lambda, Firehose, Glue, WAF, CloudWatch Logs and
+  Athena writes are scoped to `botdef-*` ARNs, plus the dev state object only. API Gateway and
+  CloudFront stay on `*`: API ids and distribution ids are random, so there is no name to scope
+  on. A short list of account-level reads, and the log-delivery calls behind HTTP API access
+  logs, also need `*`. `iam:PassRole` is limited to Lambda, Firehose and CloudWatch Logs.
+- **Permissions boundary (`botdef-permissions-boundary`):** this caps the deploy role, the
+  operator role and every `botdef-*` role CI creates. `iam:CreateRole` is allowed only with this
+  boundary attached. The boundary explicitly denies any IAM action on the deploy and operator
+  roles, any OIDC-provider action, edits to itself, and removing it from a project role. CI and
+  the operator therefore can't change the foundation. An admin applies it locally.
 - **State bucket = crown jewels:** it is KMS-encrypted, versioned, TLS-only, and fully
-  public-access-blocked. Anyone with read on it can read secrets in state — treat accordingly.
-- **`.terraform.lock.hcl` is gitignored for now;** commit it (remove the ignore line) once provider
-  versions should be pinned for reproducible CI.
+  public-access-blocked, and its policy refuses writes without the CMK. Anyone with read on it
+  can read secrets in state — treat accordingly.
+- **`.terraform.lock.hcl` is committed** in every root, and CI inits with `-lockfile=readonly`.
 
 ## Phase 0 done when
 
 - [ ] `terraform fmt -check -recursive infra/` passes
 - [ ] `checkov -d infra/` and `trivy config infra/` pass (or findings are triaged/justified)
 - [ ] `aws sts get-caller-identity` works locally
-- [ ] bootstrap applied; dev applied; OIDC role ARN output exists
+- [ ] bootstrap, foundation and dev applied, in that order; `github_actions_role_arn` output exists
 - [ ] a push to `main` runs the scan workflow green and the deploy workflow assumes the role
 - [ ] AWS Budgets shows the zero-spend guard active

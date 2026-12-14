@@ -9,29 +9,20 @@ variable "region" {
   }
 }
 
-variable "github_repo" {
-  description = "GitHub repo in 'owner/name' form that CI deploys from."
+variable "permissions_boundary_arn" {
+  description = "ARN of the foundation root's permissions boundary (output boundary_policy_arn). Null builds arn:aws:iam::<account>:policy/botdef-permissions-boundary."
   type        = string
-}
+  default     = null
 
-variable "budget_alert_email" {
-  description = "Email to notify if any spend appears (defense-in-depth on the free plan)."
-  type        = string
-}
-
-variable "state_kms_key_arn" {
-  description = "Bootstrap state KMS key ARN, used to grant the deploy role access to encrypted state."
-  type        = string
   validation {
-    condition     = can(regex("^arn:aws:kms:us-east-1:[0-9]{12}:key/", var.state_kms_key_arn))
-    error_message = "Use the bootstrap state KMS key ARN in us-east-1."
+    condition     = var.permissions_boundary_arn == null || can(regex("^arn:aws:iam::[0-9]{12}:policy/", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be an IAM policy ARN."
   }
 }
 
-variable "github_oidc_sub_repo" {
-  description = "Repo portion of the GitHub OIDC sub claim if the repo uses immutable subjects ('owner@OWNER_ID/name@REPO_ID'; see `gh api repos/OWNER/REPO/actions/oidc/customization/sub`). Null uses github_repo."
+variable "budget_alert_email" {
+  description = "Email for the stack's delivery and 5xx alarms (SNS topic botdef-alerts-<env>)."
   type        = string
-  default     = null
 }
 
 variable "max_reservations_per_session" {

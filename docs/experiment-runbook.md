@@ -233,12 +233,12 @@ Remove-Item Env:BOTDEF_ADMIN_TOKEN
 ./scripts/dev.ps1 -Action destroy -Condition enforced
 ```
 
-`destroy` targets only `module.app`, `module.logging` and `module.waf`. The Phase 0 resources
-in the dev root (GitHub OIDC deploy role, permissions boundary, budget) stay. Review the
-prompt, confirm, then check that nothing billable is left:
+`destroy` removes the whole dev root. The foundation (GitHub OIDC deploy role, operator role,
+permissions boundary, budget) lives in its own root and stays. Review the prompt, confirm,
+then check that nothing billable is left:
 
 ```powershell
-./scripts/dev.ps1 -Action output   # only Phase 0 outputs should remain
+./scripts/dev.ps1 -Action output   # no outputs should remain
 aws lambda list-functions --region us-east-1 --profile botdef --query "Functions[?starts_with(FunctionName,'botdef')].FunctionName"
 aws wafv2 list-web-acls --scope CLOUDFRONT --region us-east-1 --profile botdef --query "WebACLs[?starts_with(Name,'botdef')].Name"
 aws cloudfront list-distributions --profile botdef --query "DistributionList.Items[].{id:Id,comment:Comment}"

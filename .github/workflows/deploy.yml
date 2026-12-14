@@ -34,11 +34,8 @@ jobs:
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
-      TF_VAR_github_repo: ${{ github.repository }}
-      # Immutable OIDC subject form; must match the trust policy or plans show drift CI cannot apply.
-      TF_VAR_github_oidc_sub_repo: ${{ github.repository_owner }}@${{ github.repository_owner_id }}/${{ github.event.repository.name }}@${{ github.repository_id }}
       TF_VAR_budget_alert_email: ${{ vars.BUDGET_ALERT_EMAIL }}
-      TF_VAR_state_kms_key_arn: ${{ vars.TF_STATE_KMS_KEY_ARN }}
+      TF_STATE_KMS_KEY_ARN: ${{ vars.TF_STATE_KMS_KEY_ARN }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       TF_STATE_LOCK_TABLE: ${{ vars.TF_STATE_LOCK_TABLE }}
     defaults:
@@ -51,9 +48,9 @@ jobs:
       - name: Validate deployment configuration
         shell: bash
         run: |
-          for name in TF_STATE_BUCKET TF_STATE_LOCK_TABLE TF_VAR_budget_alert_email TF_VAR_state_kms_key_arn; do
+          for name in TF_STATE_BUCKET TF_STATE_LOCK_TABLE TF_VAR_budget_alert_email TF_STATE_KMS_KEY_ARN; do
             if [ -z "${!name}" ]; then
-              echo "::error::Missing repository variable for $name (see infra/README.md)"
+              echo "::error::Missing repository variable for $name (see docs/phase-0-foundation.md)"
               exit 1
             fi
           done
@@ -74,7 +71,7 @@ jobs:
             -backend-config="region=us-east-1" \
             -backend-config="dynamodb_table=$TF_STATE_LOCK_TABLE" \
             -backend-config="encrypt=true" \
-            -backend-config="kms_key_id=$TF_VAR_state_kms_key_arn"
+            -backend-config="kms_key_id=$TF_STATE_KMS_KEY_ARN"
       - name: Terraform plan
         env:
           CONDITION: ${{ inputs.condition }}

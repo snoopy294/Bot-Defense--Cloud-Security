@@ -43,7 +43,7 @@ jobs:
       - name: Terraform validate without cloud credentials
         shell: bash
         run: |
-          for root in infra/bootstrap infra/envs/dev infra/envs/lab; do
+          for root in infra/bootstrap infra/envs/foundation infra/envs/dev infra/envs/lab; do
             terraform -chdir="$root" init -backend=false -lockfile=readonly
             terraform -chdir="$root" validate
           done
