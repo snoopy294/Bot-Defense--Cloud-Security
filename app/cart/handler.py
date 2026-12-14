@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 
@@ -9,9 +10,22 @@ from botocore.exceptions import ClientError
 
 from common.logging import log_request
 from common.responses import json_response
-from common.validation import endpoint, body_object, identifier
+from common.validation import InvalidRequest, endpoint, body_object, identifier
 
 RESERVATION_TTL_SECONDS = 300
+# Fixed namespace: a retried POST /cart with the same Idempotency-Key in the same session maps
+# to the same reservation_id, so the reservation's existence condition dedupes the retry.
+RESERVATION_NAMESPACE = uuid.UUID("6f1d3c52-8a7e-4b0f-9c1e-2d5a7b9e4f30")
+_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _idempotency_key(event: dict) -> str | None:
+    for name, value in (event.get("headers") or {}).items():
+        if name.lower() == "idempotency-key":
+            if not isinstance(value, str) or not _IDEMPOTENCY_KEY.match(value):
+                raise InvalidRequest("invalid_idempotency_key")
+            return value
+    return None
 
 
 def _limits() -> tuple[int, int]:
@@ -46,6 +60,23 @@ def _products_table():
     return boto3.resource("dynamodb").Table(os.environ["PRODUCTS_TABLE"])
 
 
+def _replay(reservation_id: str, now: int, *, start: float, session_id: str, product_id: str,
+            request_id: str | None) -> dict:
+    table = boto3.resource("dynamodb").Table(os.environ["RESERVATIONS_TABLE"])
+    item = table.get_item(Key={"reservation_id": reservation_id}, ConsistentRead=True).get("Item")
+    if not item or item.get("session_id") != session_id or item.get("product_id") != product_id:
+        return _deny(409, "idempotency_conflict", start=start, session_id=session_id,
+                     product_id=product_id, request_id=request_id)
+    if int(item["ttl"]) < now:
+        return _deny(410, "expired", start=start, session_id=session_id,
+                     product_id=product_id, request_id=request_id)
+    result = json_response(201, {"reservation_id": reservation_id})
+    log_request(route="POST /cart", method="POST", status=201, start_time=start,
+                session_id=session_id, product_id=product_id, outcome="reserved_retry",
+                request_id=request_id)
+    return result
+
+
 @endpoint
 def handler(event: dict, context) -> dict:
     start = time.time()
@@ -60,6 +91,7 @@ def handler(event: dict, context) -> dict:
                     request_id=request_id)
         return json_response(500, {"error": "misconfigured"})
     product_id = identifier(body_object(event).get("product_id"))
+    key = _idempotency_key(event)
     now = int(time.time())
 
     products = _products_table()
@@ -92,7 +124,8 @@ def handler(event: dict, context) -> dict:
             return _deny(429, "session_too_new", start=start, session_id=session_id,
                          product_id=product_id, request_id=request_id)
 
-    reservation_id = str(uuid.uuid4())
+    reservation_id = (str(uuid.uuid5(RESERVATION_NAMESPACE, f"{session_id}:{key}")) if key
+                      else str(uuid.uuid4()))
     transact_items = [
             {"Update": {
                 "TableName": os.environ["PRODUCTS_TABLE"],
@@ -124,6 +157,10 @@ def handler(event: dict, context) -> dict:
         if err.response["Error"]["Code"] != "TransactionCanceledException":
             raise
         reasons = err.response.get("CancellationReasons", [])
+        # A replay first: its reservation exists even if the product has since sold out.
+        if key and len(reasons) > 1 and reasons[1].get("Code") == "ConditionalCheckFailed":
+            return _replay(reservation_id, now, start=start, session_id=session_id,
+                           product_id=product_id, request_id=request_id)
         if reasons and reasons[0].get("Code") == "ConditionalCheckFailed":
             return _deny(409, "sold_out", start=start, session_id=session_id,
                          product_id=product_id, request_id=request_id)
