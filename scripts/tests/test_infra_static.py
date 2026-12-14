@@ -361,3 +361,12 @@ def test_deploy_uses_protected_environment():
     foundation = (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
     module = re.search(r'module "github_oidc" \{(.*?)\n\}', foundation, re.S).group(1)
     assert re.search(r'allowed_refs\s*=\s*\["environment:dev"\]', module), module
+
+
+def test_required_checks_run_on_every_pull_request():
+    # protect-main requires test and scan; a paths filter on pull_request would leave
+    # docs-only PRs without those checks, unable to merge.
+    text = (ROOT / ".github/workflows/iac-scan.yml").read_text(encoding="utf-8")
+    on_block = text.split("\njobs:", 1)[0]
+    pr_trigger = on_block.split("\n  pull_request:", 1)[1]
+    assert not re.search(r"^    (paths|paths-ignore|branches):", pr_trigger, re.M), pr_trigger
