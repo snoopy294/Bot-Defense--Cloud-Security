@@ -42,8 +42,11 @@ resource "aws_dynamodb_table" "products" {
   }
 
   global_secondary_index {
-    name            = "catalog-index"
-    hash_key        = "catalog_pk"
+    name = "catalog-index"
+    key_schema {
+      attribute_name = "catalog_pk"
+      key_type       = "HASH"
+    }
     projection_type = "ALL"
   }
 

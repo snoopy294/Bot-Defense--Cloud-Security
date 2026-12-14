@@ -196,7 +196,7 @@ def test_lambda_logs_scoped_to_own_group():
 def test_admin_ssm_arn_pinned():
     text = (ROOT / "infra/modules/app/iam.tf").read_text(encoding="utf-8")
     assert "arn:aws:ssm:*:*" not in text
-    assert ("arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}"
+    assert ("arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
             ":parameter${var.admin_secret_param_name}") in text
 
 
@@ -212,7 +212,7 @@ def test_cwl_trust_has_source_condition():
     text = (ROOT / "infra/modules/logging/subscriptions.tf").read_text(encoding="utf-8")
     trust = text[text.index('data "aws_iam_policy_document" "cwl_to_firehose_trust"'):text.index('resource "aws_iam_role" "cwl_to_firehose"')]
     assert re.search(r'variable\s*=\s*"aws:SourceArn"', trust)
-    assert 'arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:*' in trust
+    assert 'arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:*' in trust
 
 
 def test_athena_scan_cutoff():
