@@ -89,3 +89,10 @@ def test_terraform_wrappers_judge_success_by_exit_code():
         block = text[start:text.index("switch ($Action)", start)]
         assert "$ErrorActionPreference = 'Continue'" in block, path
         assert "if ($LASTEXITCODE -ne 0) { throw" in text[start:], path
+
+
+def test_waf_sampling_disabled_everywhere():
+    # Sampled requests bypass logging redaction and expose cookie / x-admin-token values.
+    text = (ROOT / "infra/modules/waf/web_acl.tf").read_text(encoding="utf-8")
+    values = re.findall(r"sampled_requests_enabled\s*=\s*(\w+)", text)
+    assert values and set(values) == {"false"}, values
