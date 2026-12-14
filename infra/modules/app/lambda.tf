@@ -115,11 +115,12 @@ resource "aws_lambda_function" "checkout" {
 }
 
 resource "aws_lambda_function" "admin" {
-  function_name                  = "botdef-fn-admin"
-  role                           = aws_iam_role.admin.arn
-  handler                        = "admin.handler.handler"
-  runtime                        = "python3.12"
-  timeout                        = 5
+  function_name = "botdef-fn-admin"
+  role          = aws_iam_role.admin.arn
+  handler       = "admin.handler.handler"
+  runtime       = "python3.12"
+  # Reset scans and batch-deletes four tables; 5 s was too tight for a full lab dataset.
+  timeout                        = 30
   reserved_concurrent_executions = var.reserved_concurrency
   filename                       = data.archive_file.app.output_path
   source_code_hash               = data.archive_file.app.output_base64sha256

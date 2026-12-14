@@ -139,7 +139,7 @@ resource "aws_iam_role_policy" "checkout" {
   })
 }
 
-# --- admin: write Products, delete/scan Reservations+Orders, read the admin secret ---
+# --- admin: reseed Products; scan + batch-delete Reservations, Orders, Sessions and stale Products; read the admin secret ---
 resource "aws_iam_role" "admin" {
   name                 = "botdef-fn-admin"
   assume_role_policy   = data.aws_iam_policy_document.lambda_trust.json
@@ -160,9 +160,14 @@ resource "aws_iam_role_policy" "admin" {
         Resource = aws_dynamodb_table.products.arn
       },
       {
-        Effect   = "Allow"
-        Action   = ["dynamodb:Scan", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]
-        Resource = [aws_dynamodb_table.reservations.arn, aws_dynamodb_table.orders.arn]
+        Effect = "Allow"
+        Action = ["dynamodb:Scan", "dynamodb:BatchWriteItem"]
+        Resource = [
+          aws_dynamodb_table.reservations.arn,
+          aws_dynamodb_table.orders.arn,
+          aws_dynamodb_table.products.arn,
+          aws_dynamodb_table.sessions.arn,
+        ]
       },
       {
         Effect   = "Allow"

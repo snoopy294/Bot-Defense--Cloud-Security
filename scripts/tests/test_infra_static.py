@@ -159,3 +159,22 @@ def test_ci_deploy_requires_condition():
     assert "default:" not in cond, cond
     assert "CONDITION: ${{ inputs.condition }}" in text
     assert '-var-file="conditions/$CONDITION.tfvars"' in text
+
+
+def _resource_block(path: str, rtype: str, name: str) -> str:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    start = text.index(f'resource "{rtype}" "{name}"')
+    end = text.find('\nresource "', start + 1)
+    return text[start:end if end != -1 else None]
+
+
+def test_admin_reset_grants_and_timeout():
+    # Reset now scans and batch-deletes products and sessions too; DeleteItem is never called.
+    policy = _resource_block("infra/modules/app/iam.tf", "aws_iam_role_policy", "admin")
+    assert "dynamodb:DeleteItem" not in policy
+    scan = re.search(r'Action\s*=\s*\["dynamodb:Scan", "dynamodb:BatchWriteItem"\]\s*\n\s*Resource\s*=\s*\[([^\]]*)\]', policy)
+    assert scan, policy
+    for table in ("reservations", "orders", "products", "sessions"):
+        assert f"aws_dynamodb_table.{table}.arn" in scan.group(1), table
+    fn = _resource_block("infra/modules/app/lambda.tf", "aws_lambda_function", "admin")
+    assert re.search(r"^\s*timeout\s*=\s*30\s*$", fn, re.M)

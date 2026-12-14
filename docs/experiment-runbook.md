@@ -79,6 +79,11 @@ function Reset-Drop {
 }
 ```
 
+A reset deletes every reservation, order and session, reseeds the products in the seed file and
+deletes any product not in it. It returns `{"reset", "removed_products", "cleared": {...}}`;
+`verify_deployment` fails if those counts are missing. Reset only with no traffic running:
+requests that land mid-reset can leave a session or reservation behind.
+
 ## Verify
 
 ```powershell

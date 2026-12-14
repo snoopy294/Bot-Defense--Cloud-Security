@@ -59,6 +59,17 @@ def query_count(client, database, workgroup, query, deadline):
     return int(next(iter(rows[0].values())))
 
 
+def _check_reset(body, expected_products: int) -> dict:
+    """The reset must report what it seeded, removed and cleared (and nothing malformed)."""
+    cleared = body.get("cleared") if isinstance(body, dict) else None
+    if (not isinstance(cleared, dict) or body.get("reset") != expected_products
+            or not isinstance(body.get("removed_products"), int)
+            or set(cleared) != {"reservations", "orders", "sessions"}
+            or not all(isinstance(n, int) for n in cleared.values())):
+        raise RuntimeError("admin reset response lacks the expected product and cleared counts")
+    return body
+
+
 def verify(args, session=None, athena=None, poll_seconds=15, deadline_seconds=None):
     edge = validate_endpoint(args.edge)
     origin = validate_endpoint(args.origin)
@@ -93,14 +104,15 @@ def verify(args, session=None, athena=None, poll_seconds=15, deadline_seconds=No
 
     request("GET", origin + "/products", {401, 403})
     report["checks"]["origin_rejected"] = True
+    if seed is not None:
+        # Reset before taking a session: the reset deletes every session.
+        body = request("POST", edge + "/admin/reset", {200}, json=seed,
+                       headers={"X-Admin-Token": os.environ["BOTDEF_ADMIN_TOKEN"]}).json()
+        report["checks"]["inventory_reset"] = _check_reset(body, len(seed["products"]))
     request("GET", edge + "/products", {200})
     if not any(cookie.name == "session_id" and cookie.secure for cookie in session.cookies):
         raise RuntimeError("edge did not issue a secure session cookie")
     report["checks"]["session_cookie"] = True
-    if seed is not None:
-        request("POST", edge + "/admin/reset", {200}, json=seed,
-                headers={"X-Admin-Token": os.environ["BOTDEF_ADMIN_TOKEN"]})
-        report["checks"]["inventory_reset"] = True
     if args.product_id:
         cart = request("POST", edge + "/cart", {201}, json={"product_id": args.product_id}).json()
         payload = {"reservation_id": cart["reservation_id"]}
