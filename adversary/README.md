@@ -12,7 +12,7 @@ python -m unittest discover -s detection/tests -v
 ```
 
 The default fixture contains four runs of six actors, alternating scripted human browsing
-and rapid bot polling. All fixture responses and outcomes are **synthetic**. Identical arguments
+and level-0 bot scalping (see the evasion ladder below). All fixture responses and outcomes are **synthetic**. Identical arguments
 produce identical files; no requests leave the process. Use a fresh output directory each time.
 
 ## Live owned-app experiment
@@ -39,15 +39,43 @@ additional requests; an in-flight response can take up to its timeout. Responses
 checkout. No automatic retry amplifies rejected traffic. Inspect `stop_reason` and class counts;
 a budget-truncated experiment may need more runs before it can be evaluated.
 
+## Bot evasion ladder
+
+`--bot-level 0..4` picks the bot strategy; `--reservation-attempts 1..20` (default 5) sets how
+many times each bot tries `POST /cart` (each 201 is followed by `POST /checkout`). A bot stops
+early only on `409 sold_out` or a budget stop; a `429` (reservation cap, session too new) or a
+WAF `403` does not stop it. Levels are cumulative:
+
+| Level | Pause between requests (s) | Browses product details | Fresh cookie jar per attempt |
+|---|---|---|---|
+| 0 | 0.05–0.2 | no | no |
+| 1 | 0.8–2.5 (human-like) | no | no |
+| 2 | 0.8–2.5 | yes (1–3 `GET /products/{id}`) | no |
+| 3 | 0.8–2.5 | yes | yes (new jar + `GET /products` before each extra attempt) |
+| 4 | 5.0–10.0 | yes | yes |
+
+Scripted humans are the same at every level: catalog, 1–3 product details, one reservation and
+checkout, pausing 0.8–2.5 s.
+
+The ladder changes **only timing, browsing mix and cookie handling**. Every level sends the same
+User-Agent as the humans, from the same IP, with no proxies, IP rotation, User-Agent rotation or
+other header spoofing. All target guards above apply at every level.
+
 ## Dataset contract
 
-- `manifest.json`: schema version, synthetic flag, seed, independent experiment ID, bounds,
-  counts, stop reason, and SHA-256 checksums for both JSONL files.
+- `manifest.json` (`schema_version: 2`): synthetic flag, seed, independent experiment ID, bounds,
+  `bot_level`, `reservation_attempts`, counts, stop reason, `started_at`/`finished_at` (UTC
+  ISO-8601 wall clock for live runs, `null` in fixtures so they stay byte-identical), and SHA-256
+  checksums for both JSONL files.
 - `requests.jsonl`: run ID, noncredential actor ID, method, route, relative timestamp, latency,
-  HTTP status (`0` means transport failure), and API request ID when available.
-- `labels.jsonl`: independent actor/run ground truth (`human` or `bot`) and scripted scenario.
+  HTTP status (`0` means transport failure), API request ID (`apigw-requestid`) and CloudFront
+  request ID (`x-amz-cf-id`) when available, and `error` (the response body's `error` string,
+  e.g. `reservation_limit`, or `null`).
+- `labels.jsonl`: independent actor/run ground truth (`human` or `bot`), `strategy`
+  (`browse-shop` or `scalp-L<level>`), `level` (`null` for humans), and `scenario` (same value
+  as `strategy`, kept for schema-1 readers).
 
 Live experiment/actor IDs are unique even when the random seed repeats. Fixture IDs are
-deterministic. Run IDs are sent as `X-Lab-Run-Id`; labels are never sent. API response request
-IDs can support subsequent server-log correlation. These files are client observations, not
-an implemented Athena/WAF log ingestion pipeline. Generated runs are ignored by Git.
+deterministic. Run IDs are sent as `X-Lab-Run-Id`; labels are never sent. API Gateway request IDs
+and CloudFront request IDs are the join keys `python -m experiment.join` uses to attach API
+Gateway, app and WAF log rows. Generated runs are ignored by Git.

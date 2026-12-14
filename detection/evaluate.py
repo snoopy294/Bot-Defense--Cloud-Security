@@ -29,7 +29,7 @@ def load_samples(inputs: list[Path]) -> tuple[list[dict], list[dict]]:
     samples, manifests, used_runs, used_actors = [], [], set(), set()
     for directory in inputs:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("schema_version") != 1:
+        if manifest.get("schema_version") not in (1, 2):
             raise ValueError("unsupported dataset schema")
         for name in ("requests.jsonl", "labels.jsonl"):
             digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()

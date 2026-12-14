@@ -8,6 +8,8 @@ aws-credentials*
 # Local values may contain account IDs / sensitive values; keep only templates.
 *.tfvars
 !*.tfvars.example
+# Experiment condition files hold thresholds only, no secrets: keep them versioned.
+!infra/envs/dev/conditions/*.tfvars
 
 # pokemon-monitor live config holds a real Discord webhook — keep only the template
 config.yaml
@@ -72,3 +74,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# ---- Live experiment outputs (raw log exports, joined datasets) ----
+experiment/results/
+experiment/raw/

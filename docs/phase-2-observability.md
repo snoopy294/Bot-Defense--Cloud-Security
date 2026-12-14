@@ -64,16 +64,14 @@ aws s3 ls "s3://$bucket/apigw/" --recursive
    `botdef_logs_dev`, then run:
 
 ```sql
-MSCK REPAIR TABLE apigw_logs;
-MSCK REPAIR TABLE app_logs;
-
 SELECT a.route, a.source_ip, a.user_agent, a.status, l.session_id, l.outcome
 FROM apigw_logs a JOIN app_logs l ON a.request_id = l.request_id
 WHERE a.year = '<yyyy>' AND a.month = '<mm>' AND a.day = '<dd>';
 ```
 
-   (`MSCK REPAIR TABLE` registers the Hive-style partitions Firehose created — run it once per
-   table after new partitions appear, since there's no crawler doing this automatically.)
+   (The tables use Athena partition projection over Firehose's `year=/month=/day=/hour=`
+   prefixes, so new partitions are queryable as soon as objects land; no `MSCK REPAIR TABLE`
+   or crawler is needed. Always filter on the partition columns.)
 
 4. Confirm rows come back matching the traffic generated in the previous step (`request_id`s line
    up, `source_ip`/`session_id`/`outcome` values look right).

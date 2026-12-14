@@ -73,7 +73,8 @@ resource "aws_iam_role_policy" "catalog" {
   })
 }
 
-# --- cart: GetItem/UpdateItem on Products + PutItem on Reservations ---
+# --- cart: GetItem/UpdateItem on Products + PutItem on Reservations + UpdateItem on Sessions
+#     (per-session reservation_count, only written when the reservation cap is enabled) ---
 resource "aws_iam_role" "cart" {
   name                 = "botdef-fn-cart"
   assume_role_policy   = data.aws_iam_policy_document.lambda_trust.json
@@ -97,6 +98,11 @@ resource "aws_iam_role_policy" "cart" {
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem"]
         Resource = aws_dynamodb_table.reservations.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.sessions.arn
       },
       local.logs_statement,
     ]

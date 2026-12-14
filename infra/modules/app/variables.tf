@@ -47,6 +47,28 @@ variable "admin_secret_param_name" {
   default     = "/botdef/admin-secret"
 }
 
+variable "max_reservations_per_session" {
+  description = "Per-session cap on successful cart reservations; 0 disables the cap."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.max_reservations_per_session >= 0 && var.max_reservations_per_session <= 100
+    error_message = "max_reservations_per_session must be between 0 and 100."
+  }
+}
+
+variable "min_session_age_seconds" {
+  description = "Minimum session age (seconds since the authorizer minted it) before POST /cart may reserve; 0 disables the check."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.min_session_age_seconds >= 0 && var.min_session_age_seconds <= 3600
+    error_message = "min_session_age_seconds must be between 0 and 3600."
+  }
+}
+
 variable "permissions_boundary_arn" {
   description = "Optional IAM permissions boundary ARN applied to every role this module creates (required by the dev deploy role's iam:CreateRole condition)."
   type        = string

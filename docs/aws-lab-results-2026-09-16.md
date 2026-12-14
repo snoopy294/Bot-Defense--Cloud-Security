@@ -59,5 +59,5 @@ Local evidence (gitignored):
 and deployment verification. Terraform validation and formatting checks passed.
 Trivy reported no HIGH/CRITICAL findings in the minimal lab configuration.
 Checkov was not installed locally and was not run during this session; its
-GitHub Actions check remains configured. Changes have not been pushed to GitHub.
+GitHub Actions check remains configured.
 

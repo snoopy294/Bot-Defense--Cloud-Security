@@ -117,7 +117,7 @@ resource "aws_wafv2_web_acl_logging_configuration" "app" {
   # The app authenticates via a session cookie (identity_sources =
   # ["$request.header.Cookie"] in infra/modules/app/api_gateway.tf) — without
   # redaction, every WAF log entry would write the live session cookie value
-  # to S3. Redact Cookie and Authorization headers at the source.
+  # to S3. Redact Cookie, Authorization and X-Admin-Token at the source.
   redacted_fields {
     single_header {
       name = "cookie"
@@ -126,6 +126,12 @@ resource "aws_wafv2_web_acl_logging_configuration" "app" {
   redacted_fields {
     single_header {
       name = "authorization"
+    }
+  }
+  # The admin reset endpoint authenticates with X-Admin-Token; never log it.
+  redacted_fields {
+    single_header {
+      name = "x-admin-token"
     }
   }
 }
@@ -140,8 +146,23 @@ resource "aws_glue_catalog_table" "waf_logs" {
   database_name = var.glue_database
   table_type    = "EXTERNAL_TABLE"
 
+  # Partition projection: Athena derives year/month/day/hour partitions from the
+  # Firehose prefix, so no MSCK REPAIR TABLE is needed as new hours land.
   parameters = {
-    classification = "json"
+    classification              = "json"
+    "projection.enabled"        = "true"
+    "projection.year.type"      = "integer"
+    "projection.year.range"     = "2026,2036"
+    "projection.month.type"     = "integer"
+    "projection.month.range"    = "1,12"
+    "projection.month.digits"   = "2"
+    "projection.day.type"       = "integer"
+    "projection.day.range"      = "1,31"
+    "projection.day.digits"     = "2"
+    "projection.hour.type"      = "integer"
+    "projection.hour.range"     = "0,23"
+    "projection.hour.digits"    = "2"
+    "storage.location.template" = "s3://${var.logs_bucket_name}/waf/year=$${year}/month=$${month}/day=$${day}/hour=$${hour}/"
   }
 
   partition_keys {
@@ -192,9 +213,9 @@ resource "aws_glue_catalog_table" "waf_logs" {
     }
     columns {
       name = "httprequest"
-      type = "struct<clientip:string,country:string,uri:string,httpmethod:string,httpversion:string,requestid:string>"
+      type = "struct<clientip:string,country:string,uri:string,httpmethod:string,httpversion:string,requestid:string,headers:array<struct<name:string,value:string>>>"
     }
-    # A Count-mode rule match (checkout-rate-limit, missing-user-agent) never
+    # A Count-mode rule match (e.g. session-rate-limit in the baseline condition) never
     # populates terminatingRuleId/action — it only appears in
     # nonTerminatingMatchingRules. Without this column JsonSerDe silently
     # drops it and Count-mode hits are invisible in Athena.

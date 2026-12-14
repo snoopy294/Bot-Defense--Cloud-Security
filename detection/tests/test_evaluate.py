@@ -55,6 +55,15 @@ class EvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 load_samples([data])
 
+    def test_accepts_schema_v2_dataset(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp) / "data"
+            manifest = generate(data, fixture=True, bot_level=2, reservation_attempts=2)
+            self.assertEqual(manifest["schema_version"], 2)
+            samples, manifests = load_samples([data])
+            self.assertTrue(samples)
+            self.assertEqual(manifests[0]["schema_version"], 2)
+
     def test_missing_classes_and_entity_overlap_rejected(self):
         with self.assertRaises(ValueError):
             split_runs([{"run_id": "one", "actor_id": "a", "y": 0}], 1)

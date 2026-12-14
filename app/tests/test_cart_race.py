@@ -8,7 +8,7 @@ from decimal import Decimal
 from cart.handler import handler
 
 
-def test_concurrent_cart_requests_exactly_one_success(tables):
+def test_concurrent_cart_requests_exactly_one_success(tables, serialized_transactions):
     tables.Table("Products").put_item(Item={
         "product_id": "prod-1",
         "catalog_pk": "PRODUCT",
