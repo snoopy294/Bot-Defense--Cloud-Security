@@ -93,7 +93,9 @@ resource "aws_iam_role" "operator" {
   description          = "Assumed by the botdef-operator user to run the dev root and the live experiment locally."
   assume_role_policy   = data.aws_iam_policy_document.operator_trust.json
   permissions_boundary = aws_iam_policy.boundary.arn
-  max_session_duration = 43200 # 12 h, the aws login session length; a full experiment day fits
+  # 12 h ceiling, but an aws login source makes this role chaining, which AWS caps at 1 h
+  # per assume; the CLI re-assumes from the login session (docs/phase-0-foundation.md 2c).
+  max_session_duration = 43200
 }
 
 resource "aws_iam_role_policy" "operator" {

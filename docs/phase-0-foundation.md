@@ -76,9 +76,24 @@ those addresses from dev state: its plan says they "will no longer be managed", 
 ### 2c. Operator access (replaces root for daily work)
 
 1. In the console, as an admin, give the `botdef-operator` user a password and an MFA device.
-   Neither goes through Terraform, so neither reaches state.
-2. `aws login --profile botdef-user` as that user, then point the `botdef` profile at the role:
-   `role_arn = <operator_role_arn>`, `source_profile = botdef-user`, `mfa_serial = <device ARN>`.
+   Neither goes through Terraform, so neither reaches state. A passkey works.
+2. Keep root under its own profile (`botdef-admin`) for the bootstrap and foundation roots.
+   Add an empty `botdef-user` profile, run `aws login --profile botdef-user` as the IAM user,
+   then point the `botdef` profile at the role:
+
+   ```ini
+   [profile botdef]
+   role_arn = <operator_role_arn>
+   source_profile = botdef-user
+   duration_seconds = 3600
+   region = us-east-1
+   ```
+
+   No `mfa_serial`: the console sign-in behind `aws login` already carries MFA, which satisfies
+   the trust policy's `aws:MultiFactorAuthPresent` (verified with a passkey, which `mfa_serial`
+   could not use anyway). `duration_seconds` must stay at or under 3600: AWS treats an
+   `aws login` session as a role session, so this is role chaining, capped at 1 hour. The CLI
+   re-assumes the role when it expires, as long as the `aws login` session is still valid.
 3. `aws sts get-caller-identity --profile botdef` shows `assumed-role/botdef-operator/...`.
 
 The operator role has the deploy policy plus teardown reads, under the same boundary.
