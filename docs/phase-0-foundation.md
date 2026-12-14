@@ -66,12 +66,12 @@ terraform output             # github_actions_role_arn, operator_role_arn, bound
 Or `./scripts/dev.ps1 -Root foundation -Action init|plan|apply -Profile <admin profile>`. The
 operator role cannot plan this root, by design: the boundary denies it reads on its own role.
 
-**Migrating an account where the dev root owned these resources** (before 2026-12-14): the
-foundation's `imports.tf` adopts the OIDC provider, the deploy role and its inline policy, the
-boundary and the budget. Its first plan must show 5 to import, 0 to destroy, in-place updates
-for the narrowed deploy policy and the boundary, and creates for the operator user and role.
-Apply it **before** the dev root. Then the dev root's `removed { destroy = false }` blocks drop
-those addresses from dev state: its plan says they "will no longer be managed", 0 to destroy.
+**Accounts where the dev root owned these resources** (before 2026-12-14) were migrated once: the
+foundation adopted the OIDC provider, deploy role and policy, boundary and budget with `import {}`
+blocks, and the dev root dropped them with `removed { destroy = false }`. Both were deleted after
+the migration. To migrate another such account, restore them from commit `e9cb3be`
+(`infra/envs/foundation/imports.tf` and the `removed` blocks in `infra/envs/dev/main.tf`), apply the
+foundation first (5 to import, 0 to destroy), then dev (0 to destroy).
 
 ### 2c. Operator access (replaces root for daily work)
 
