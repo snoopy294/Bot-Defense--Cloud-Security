@@ -41,6 +41,16 @@ _ALERT_STYLE = {
 }
 
 
+def _describe_error(e: Exception) -> str:
+    """Error class and HTTP status only: requests' messages embed the request URL, and a
+    Discord webhook URL or ntfy topic is a credential."""
+    desc = type(e).__name__
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    if status is not None:
+        desc += f" status={status}"
+    return desc
+
+
 def _style(r: StockResult) -> dict:
     return _ALERT_STYLE.get(r.availability_type, _ALERT_STYLE["online"])
 
@@ -61,7 +71,7 @@ class Notifier:
                     self._ntfy(ntfy, r)
                     outcomes["ntfy"] = True
             except Exception as e:  # noqa: BLE001
-                log.warning("ntfy notify failed: %s", e)
+                log.warning("ntfy notify failed: %s", _describe_error(e))
 
         disc = self.cfg.get("discord", {})
         if disc.get("enabled") and disc.get("webhook_url"):
@@ -71,7 +81,7 @@ class Notifier:
                     self._discord(disc["webhook_url"], r)
                     outcomes["discord"] = True
             except Exception as e:  # noqa: BLE001
-                log.warning("discord notify failed: %s", e)
+                log.warning("discord notify failed: %s", _describe_error(e))
 
         email = self.cfg.get("email", {})
         if email.get("enabled"):
@@ -81,7 +91,7 @@ class Notifier:
                     self._email(email, r)
                     outcomes["email"] = True
             except Exception as e:  # noqa: BLE001
-                log.warning("email notify failed: %s", e)
+                log.warning("email notify failed: %s", _describe_error(e))
         return outcomes
 
     def heartbeat(self, watching: int) -> None:
@@ -98,7 +108,7 @@ class Notifier:
                 timeout=15,
             )
         except Exception as e:  # noqa: BLE001
-            log.debug("heartbeat ping failed: %s", e)
+            log.debug("heartbeat ping failed: %s", _describe_error(e))
 
     def _line(self, r: StockResult) -> str:
         price = f" — {r.price}" if r.price else ""

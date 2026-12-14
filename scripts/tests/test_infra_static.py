@@ -89,3 +89,264 @@ def test_terraform_wrappers_judge_success_by_exit_code():
         block = text[start:text.index("switch ($Action)", start)]
         assert "$ErrorActionPreference = 'Continue'" in block, path
         assert "if ($LASTEXITCODE -ne 0) { throw" in text[start:], path
+
+
+def test_waf_sampling_disabled_everywhere():
+    # Sampled requests bypass logging redaction and expose cookie / x-admin-token values.
+    text = (ROOT / "infra/modules/waf/web_acl.tf").read_text(encoding="utf-8")
+    values = re.findall(r"sampled_requests_enabled\s*=\s*(\w+)", text)
+    assert values and set(values) == {"false"}, values
+
+
+def test_state_backend_selects_cmk():
+    # encrypt = true without kms_key_id makes the S3 backend send SSE AES256 explicitly,
+    # overriding the bucket's CMK default (observed 2026-12-14 on envs/dev/terraform.tfstate).
+    outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
+    backend_hcl = outputs[outputs.index('output "backend_hcl"'):]
+    assert re.search(r'kms_key_id\s*=\s*"\$\{aws_kms_key\.state\.arn\}"', backend_hcl)
+    for root in ("dev", "foundation"):
+        example = (ROOT / f"infra/envs/{root}/backend.hcl.example").read_text(encoding="utf-8")
+        assert re.search(r'^kms_key_id\s*=\s*"REPLACE_WITH_STATE_KMS_KEY_ARN"', example, re.M), root
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    assert '-backend-config="kms_key_id=$TF_STATE_KMS_KEY_ARN"' in deploy
+
+    main = (ROOT / "infra/bootstrap/main.tf").read_text(encoding="utf-8")
+    policy = main[main.index('resource "aws_s3_bucket_policy" "state_tls_only"'):]
+    policy = policy[:policy.find('\nresource "', 1)]
+    assert '"DenyStateWritesWithoutCmk"' in policy
+    assert re.search(r'StringNotEqualsIfExists\s*=\s*\{\s*"s3:x-amz-server-side-encryption-aws-kms-key-id"\s*=\s*aws_kms_key\.state\.arn', policy)
+    assert re.search(r'"s3:x-amz-server-side-encryption"\s*=\s*"aws:kms"', policy)
+    assert '"s3:PutObject"' in policy
+
+
+def _variable_block(path: str, name: str) -> str:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    start = text.index(f'variable "{name}"')
+    end = text.find('\nvariable "', start + 1)
+    return text[start:end if end != -1 else None]
+
+
+def test_condition_variables_have_no_default():
+    # A deploy that names no condition must fail at plan, not silently apply baseline over enforced.
+    for name in ("enforce_custom_rules", "max_reservations_per_session", "min_session_age_seconds"):
+        block = _variable_block("infra/envs/dev/variables.tf", name)
+        assert not re.search(r"^\s*default\s*=", block, re.M), name
+
+
+def test_numeric_limits_require_integers():
+    # type = number accepts 1.5; the cart Lambda then fails int("1.5") at request time.
+    cases = [("infra/envs/dev/variables.tf", n) for n in
+             ("max_reservations_per_session", "min_session_age_seconds", "session_rate_limit")]
+    cases += [("infra/modules/app/variables.tf", "max_reservations_per_session"),
+              ("infra/modules/app/variables.tf", "min_session_age_seconds"),
+              ("infra/modules/waf/variables.tf", "session_rate_limit")]
+    for path, name in cases:
+        block = _variable_block(path, name)
+        assert f"floor(var.{name}) == var.{name}" in block, (path, name)
+
+
+def test_region_pinned():
+    block = _variable_block("infra/envs/dev/variables.tf", "region")
+    assert 'var.region == "us-east-1"' in block
+
+
+def test_ci_deploy_requires_condition():
+    text = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    inputs = text[text.index("inputs:"):text.index("permissions:")]
+    cond = inputs[inputs.index("condition:"):]
+    cond = cond[:re.search(r"\n {6}\w+:|\Z", cond[1:]).end()]
+    assert "type: choice" in cond and "required: true" in cond, cond
+    assert re.search(r"options:\s*\[\s*baseline\s*,\s*enforced\s*\]", cond), cond
+    assert "default:" not in cond, cond
+    assert "CONDITION: ${{ inputs.condition }}" in text
+    assert '-var-file="conditions/$CONDITION.tfvars"' in text
+
+
+def _resource_block(path: str, rtype: str, name: str) -> str:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    start = text.index(f'resource "{rtype}" "{name}"')
+    end = text.find('\nresource "', start + 1)
+    return text[start:end if end != -1 else None]
+
+
+def test_admin_reset_grants_and_timeout():
+    # Reset now scans and batch-deletes products and sessions too; DeleteItem is never called.
+    policy = _resource_block("infra/modules/app/iam.tf", "aws_iam_role_policy", "admin")
+    assert "dynamodb:DeleteItem" not in policy
+    scan = re.search(r'Action\s*=\s*\["dynamodb:Scan", "dynamodb:BatchWriteItem"\]\s*\n\s*Resource\s*=\s*\[([^\]]*)\]', policy)
+    assert scan, policy
+    for table in ("reservations", "orders", "products", "sessions"):
+        assert f"aws_dynamodb_table.{table}.arn" in scan.group(1), table
+    fn = _resource_block("infra/modules/app/lambda.tf", "aws_lambda_function", "admin")
+    assert re.search(r"^\s*timeout\s*=\s*30\s*$", fn, re.M)
+
+
+def test_lambda_logs_scoped_to_own_group():
+    # Every function's log group is precreated, so no role needs logs on "*" or CreateLogGroup.
+    text = (ROOT / "infra/modules/app/iam.tf").read_text(encoding="utf-8")
+    assert not re.search(r'Resource\s*=\s*"\*"', text)
+    assert "logs:CreateLogGroup" not in text
+    for fn in ("authorizer", "catalog", "cart", "checkout", "admin"):
+        policy = _resource_block("infra/modules/app/iam.tf", "aws_iam_role_policy", fn)
+        assert f"aws_cloudwatch_log_group.{fn}.arn" in policy, fn
+        for other in {"authorizer", "catalog", "cart", "checkout", "admin"} - {fn}:
+            assert f"aws_cloudwatch_log_group.{other}.arn" not in policy, (fn, other)
+
+
+def test_admin_ssm_arn_pinned():
+    text = (ROOT / "infra/modules/app/iam.tf").read_text(encoding="utf-8")
+    assert "arn:aws:ssm:*:*" not in text
+    assert ("arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}"
+            ":parameter${var.admin_secret_param_name}") in text
+
+
+def test_firehose_role_minimal():
+    policy = _resource_block("infra/modules/logging/firehose.tf", "aws_iam_role_policy", "firehose")
+    assert "s3:PutObjectAcl" not in policy and "s3:GetObject" not in policy
+    assert '"${aws_s3_bucket.logs.arn}/*"' not in policy
+    for prefix in ("app", "app-errors", "apigw", "apigw-errors"):
+        assert f'"${{aws_s3_bucket.logs.arn}}/{prefix}/*"' in policy, prefix
+
+
+def test_cwl_trust_has_source_condition():
+    text = (ROOT / "infra/modules/logging/subscriptions.tf").read_text(encoding="utf-8")
+    trust = text[text.index('data "aws_iam_policy_document" "cwl_to_firehose_trust"'):text.index('resource "aws_iam_role" "cwl_to_firehose"')]
+    assert re.search(r'variable\s*=\s*"aws:SourceArn"', trust)
+    assert 'arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:*' in trust
+
+
+def test_athena_scan_cutoff():
+    block = _resource_block("infra/modules/logging/glue.tf", "aws_athena_workgroup", "analytics")
+    assert re.search(r"bytes_scanned_cutoff_per_query\s*=\s*1073741824\b", block)
+
+
+def _alarm_blocks(text: str) -> list[str]:
+    starts = [m.start() for m in re.finditer(r'resource "aws_cloudwatch_metric_alarm"', text)]
+    return [text[s:text.find('\nresource "', s + 1) if text.find('\nresource "', s + 1) != -1 else None]
+            for s in starts]
+
+
+def test_delivery_alarms_exist():
+    text = (ROOT / "infra/modules/logging/alarms.tf").read_text(encoding="utf-8")
+    assert 'resource "aws_sns_topic"' in text
+    assert re.search(r'resource "aws_sns_topic_subscription"[^}]*protocol\s*=\s*"email"', text, re.S)
+    alarms = _alarm_blocks(text)
+    freshness = [a for a in alarms if '"DeliveryToS3.DataFreshness"' in a]
+    assert len(freshness) == 1 and "for_each" in freshness[0], "one freshness alarm per stream"
+    f = freshness[0]
+    assert 'namespace           = "AWS/Firehose"' in f or re.search(r'namespace\s*=\s*"AWS/Firehose"', f)
+    for pattern in (r'statistic\s*=\s*"Maximum"', r"threshold\s*=\s*900\b", r"period\s*=\s*300\b",
+                    r"evaluation_periods\s*=\s*1\b", r'comparison_operator\s*=\s*"GreaterThanThreshold"'):
+        assert re.search(pattern, f), pattern
+    for stream in ("aws_kinesis_firehose_delivery_stream.app_logs.name",
+                   "aws_kinesis_firehose_delivery_stream.apigw_logs.name", "var.waf_delivery_stream_name"):
+        assert stream in text, stream
+    api = [a for a in alarms if '"5xx"' in a]
+    assert len(api) == 1
+    for pattern in (r'namespace\s*=\s*"AWS/ApiGateway"', r'statistic\s*=\s*"Sum"', r"threshold\s*=\s*5\b",
+                    r"period\s*=\s*300\b", r"evaluation_periods\s*=\s*2\b",
+                    r'comparison_operator\s*=\s*"GreaterThanOrEqualToThreshold"'):
+        assert re.search(pattern, api[0]), pattern
+    for alarm in alarms:
+        for key in ("alarm_actions", "ok_actions"):
+            assert re.search(rf"{key}\s*=\s*\[aws_sns_topic\.", alarm), key
+        assert re.search(r'treat_missing_data\s*=\s*"notBreaching"', alarm)
+
+
+def test_app_archive_excludes_local_secrets_and_bytecode():
+    text = (ROOT / "infra/modules/app/lambda.tf").read_text(encoding="utf-8")
+    archive = text[text.index('data "archive_file" "app"'):text.index("\nlocals {")]
+    for pattern in ('"**/.env"', '"**/.env.*"', '".venv/**"', '"**/*.pyc"'):
+        assert pattern in archive, pattern
+
+
+def test_dependabot_covers_python_and_all_terraform_roots():
+    text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+    assert re.search(r"package-ecosystem: pip\s*\n\s*directory: /\s*\n", text)
+    for root in ("/infra/envs/dev", "/infra/envs/lab", "/infra/bootstrap"):
+        assert f"directory: {root}\n" in text, root
+
+
+def _braced(text: str, start: int) -> str:
+    """The text from start through the brace that closes the first { after start."""
+    depth, i = 0, text.index("{", start)
+    while True:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+        i += 1
+
+
+def _policy_statements(path: str, document: str) -> list[str]:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    doc = _braced(text, text.index(f'data "aws_iam_policy_document" "{document}"'))
+    return [_braced(doc, m.start()) for m in re.finditer(r"^\s*statement\s*\{", doc, re.M)]
+
+
+def test_dev_root_has_no_foundation_resources():
+    for tf in (ROOT / "infra/envs/dev").glob("*.tf"):
+        text = tf.read_text(encoding="utf-8")
+        for decl in ('resource "aws_iam_openid_connect_provider"', 'module "github_oidc"',
+                     'resource "aws_iam_policy" "boundary"', 'resource "aws_budgets_budget"',
+                     'data "aws_iam_policy_document" "deploy"'):
+            assert decl not in text, (tf.name, decl)
+
+
+def test_deploy_policy_scoping():
+    path = "infra/envs/foundation/main.tf"
+    statements = _policy_statements(path, "deploy")
+    assert statements
+    for s in statements:
+        # (a) CI holds no grant on the OIDC provider.
+        assert not re.search(r'"iam:[A-Za-z*]*OpenIDConnectProvider', s), s
+        assert '"iam:*"' not in s
+    # (b) PassRole is its own statement, limited to the services the stack hands roles to.
+    passrole = [s for s in statements if '"iam:PassRole"' in s]
+    assert len(passrole) == 1
+    assert re.search(r'actions\s*=\s*\["iam:PassRole"\]', passrole[0])
+    assert '"iam:PassedToService"' in passrole[0]
+    services = set(re.findall(r'"([a-z]+\.amazonaws\.com)"', passrole[0]))
+    assert services == {"lambda.amazonaws.com", "firehose.amazonaws.com", "logs.amazonaws.com"}, services
+    text = "\n".join(statements)
+    # (c) state objects: the dev state key only.
+    state = [s for s in statements if '"s3:PutObject"' in s and "state_bucket_arn" in s]
+    assert len(state) == 1 and '"${local.state_bucket_arn}/envs/dev/terraform.tfstate"' in state[0]
+    assert '"${local.state_bucket_arn}/*"' not in text
+
+    def writes(prefix):
+        return [s for s in statements if re.search(rf'"{prefix}:\*"', s)]
+    # (d) WAF writes on botdef-* web ACLs (plus the AWS managed rule sets they reference).
+    waf = writes("wafv2")
+    assert len(waf) == 1 and '"arn:aws:wafv2:us-east-1:${local.account_id}:global/*/botdef-*/*"' in waf[0]
+    assert '"*"' not in waf[0]
+    # (e) logs writes on botdef log groups.
+    logs = writes("logs")
+    assert len(logs) == 1
+    for arn in ('"arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/*botdef*"',
+                '"arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/*botdef*:*"'):
+        assert arn in logs[0], arn
+    assert '"*"' not in logs[0]
+    # (f) athena writes on botdef-* workgroups.
+    athena = writes("athena")
+    assert len(athena) == 1 and '"arn:aws:athena:us-east-1:${local.account_id}:workgroup/botdef-*"' in athena[0]
+    assert '"*"' not in athena[0]
+    # API Gateway and CloudFront ids are random, so they stay on "*" (commented).
+    assert any('"apigateway:*"' in s and '"cloudfront:*"' in s and '"*"' in s for s in statements)
+
+
+def test_boundary_denies_foundation_changes():
+    statements = _policy_statements("infra/envs/foundation/main.tf", "boundary")
+    denies = [s for s in statements if re.search(r'effect\s*=\s*"Deny"', s)]
+    assert any(re.search(r'"iam:\*OpenIDConnectProvider\*"', s) for s in denies)
+    roles = [s for s in denies if re.search(r'actions\s*=\s*\["iam:\*"\]', s)]
+    assert roles and "local.deploy_role_arn" in roles[0] and "local.operator_role_arn" in roles[0]
+
+
+def test_foundation_root_is_validated_in_ci():
+    scan = (ROOT / ".github/workflows/iac-scan.yml").read_text(encoding="utf-8")
+    assert "infra/envs/foundation" in scan
+    wrapper = (ROOT / "scripts/dev.ps1").read_text(encoding="utf-8")
+    assert re.search(r"ValidateSet\('dev', 'foundation'\)", wrapper)

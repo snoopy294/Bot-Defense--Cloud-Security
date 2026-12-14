@@ -69,3 +69,26 @@ def test_price_becomes_affordable_without_stock_transition(monkeypatch):
 def test_misconfigured_email_is_not_success():
     notifier = Notifier({"email": {"enabled": True}}, requests.Session())
     assert notifier.send(Adapter().result) == {"email": False}
+
+
+class _FailingSession:
+    """Every post fails the way requests does: the error text carries the full URL."""
+
+    def post(self, url, **kwargs):
+        resp = requests.Response()
+        resp.status_code = 404
+        raise requests.HTTPError(f"404 Client Error: Not Found for url: {url}", response=resp)
+
+
+def test_failed_send_logs_no_url(caplog):
+    # Discord webhook URLs and ntfy topics are capabilities: whoever reads the log can post.
+    notifier = Notifier({"ntfy": {"enabled": True, "topic": "canary-topic-xyz"},
+                         "discord": {"enabled": True,
+                                     "webhook_url": "https://discord.example/api/webhooks/123/CANARY-TOKEN"}},
+                        _FailingSession())
+    with caplog.at_level("DEBUG"):
+        notifier.send(Adapter().result)
+        notifier.heartbeat(1)
+    assert "CANARY-TOKEN" not in caplog.text
+    assert "canary-topic-xyz" not in caplog.text
+    assert "HTTPError status=404" in caplog.text

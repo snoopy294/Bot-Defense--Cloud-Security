@@ -13,7 +13,10 @@ the report gives bot checkout success and human false positives for each conditi
 | Per-session reservation cap (`max_reservations_per_session`) | cart Lambda | off | 1 |
 | Minimum session age (`min_session_age_seconds`) | cart Lambda | off | 3 s (calibrate) |
 
-The conditions are `infra/envs/dev/conditions/{baseline,enforced}.tfvars`. Run every command
+The conditions are `infra/envs/dev/conditions/{baseline,enforced}.tfvars`. The condition
+variables have no defaults, so every plan names one: `dev.ps1 -Condition`, or the required
+`condition` input of the `deploy-dev` workflow. A plan without one fails with "No value for
+required variable". Run every command
 from the repository root in PowerShell. Use one date stamp for the whole day:
 
 ```powershell
@@ -75,6 +78,11 @@ function Reset-Drop {
         -Headers @{ 'X-Admin-Token' = $env:BOTDEF_ADMIN_TOKEN } -InFile experiment/seed-drop.json
 }
 ```
+
+A reset deletes every reservation, order and session, reseeds the products in the seed file and
+deletes any product not in it. It returns `{"reset", "removed_products", "cleared": {...}}`;
+`verify_deployment` fails if those counts are missing. Reset only with no traffic running:
+requests that land mid-reset can leave a session or reservation behind.
 
 ## Verify
 
@@ -191,8 +199,13 @@ $allJoins = (Get-ChildItem experiment/results/$date -Directory -Filter "join-$da
 python -m experiment.summarize --input $allJoins --output experiment/results/$date/summary
 ```
 
-In the enforced condition `apigw_match_rate` is below 1.0 by design: requests the WAF
-blocks never reach API Gateway. `waf_match_rate` should still be 1.0.
+`apigw_match_rate` counts only requests the WAF did not block (a blocked request never reaches
+API Gateway), so it should be 1.0 in both conditions, as should `waf_match_rate`.
+
+Denials are split by kind (`denials_by_kind`): `waf` (WAF BLOCK), `app` (reservation_limit,
+session_too_new) and `edge_inferred` (a 403 with no WAF and no API Gateway log row). A 403 that
+API Gateway answered behind a WAF ALLOW is the Lambda authorizer (missing origin header, invalid
+session) and is not counted as a defense. Checkout replays (`ordered_retry`) are not new orders.
 
 `summary/summary.md` is the result: per-strategy bot checkout success and orders per bot,
 baseline against enforced, human false-positive rate with 95% Wilson intervals, and which
@@ -220,12 +233,12 @@ Remove-Item Env:BOTDEF_ADMIN_TOKEN
 ./scripts/dev.ps1 -Action destroy -Condition enforced
 ```
 
-`destroy` targets only `module.app`, `module.logging` and `module.waf`. The Phase 0 resources
-in the dev root (GitHub OIDC deploy role, permissions boundary, budget) stay. Review the
-prompt, confirm, then check that nothing billable is left:
+`destroy` removes the whole dev root. The foundation (GitHub OIDC deploy role, operator role,
+permissions boundary, budget) lives in its own root and stays. Review the prompt, confirm,
+then check that nothing billable is left:
 
 ```powershell
-./scripts/dev.ps1 -Action output   # only Phase 0 outputs should remain
+./scripts/dev.ps1 -Action output   # no outputs should remain
 aws lambda list-functions --region us-east-1 --profile botdef --query "Functions[?starts_with(FunctionName,'botdef')].FunctionName"
 aws wafv2 list-web-acls --scope CLOUDFRONT --region us-east-1 --profile botdef --query "WebACLs[?starts_with(Name,'botdef')].Name"
 aws cloudfront list-distributions --profile botdef --query "DistributionList.Items[].{id:Id,comment:Comment}"

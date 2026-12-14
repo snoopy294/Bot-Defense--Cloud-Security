@@ -163,3 +163,36 @@ def test_partition_filter_spans_midnight():
     value = partition_filter(start, end)
     assert "year='2026' AND month='12' AND day='31'" in value
     assert "year='2027' AND month='01' AND day='01'" in value
+
+
+class ResetSession(Session):
+    def __init__(self, reset_body):
+        super().__init__()
+        self.reset_body = reset_body
+
+    def request(self, method, url, **kwargs):
+        if url.endswith("/admin/reset"):
+            self.calls.append(url)
+            return SimpleNamespace(status_code=200, headers={}, json=lambda: self.reset_body)
+        return super().request(method, url, **kwargs)
+
+
+def _reset_options(tmp_path, monkeypatch):
+    seed = tmp_path / "seed.json"
+    seed.write_text(json.dumps({"products": [{"product_id": "a"}, {"product_id": "b"}]}), encoding="utf-8")
+    monkeypatch.setenv("BOTDEF_ADMIN_TOKEN", "unit-test-token")
+    return options(reset=True, seed_file=str(seed))
+
+
+def test_verify_deployment_checks_reset_counts(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="reset"):
+        verify(_reset_options(tmp_path, monkeypatch), ResetSession({"reset": 2}), Athena())
+
+
+def test_verify_deployment_accepts_complete_reset(tmp_path, monkeypatch):
+    body = {"reset": 2, "removed_products": 0, "cleared": {"reservations": 4, "orders": 1, "sessions": 9}}
+    session = ResetSession(body)
+    report = verify(_reset_options(tmp_path, monkeypatch), session, Athena())
+    assert report["checks"]["inventory_reset"] == body
+    # Reset first: it clears sessions, so a cookie issued before it would no longer exist.
+    assert session.calls.index("https://edge.example/admin/reset") < session.calls.index("https://edge.example/products")

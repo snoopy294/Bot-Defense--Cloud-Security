@@ -32,7 +32,7 @@ resource "aws_wafv2_web_acl" "app" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "botdef-common-rule-set"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -54,7 +54,7 @@ resource "aws_wafv2_web_acl" "app" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "botdef-known-bad-inputs"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -76,7 +76,7 @@ resource "aws_wafv2_web_acl" "app" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "botdef-ip-reputation"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -175,7 +175,7 @@ resource "aws_wafv2_web_acl" "app" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "botdef-protected-route-requires-session"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -219,7 +219,7 @@ resource "aws_wafv2_web_acl" "app" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "botdef-session-rate-limit"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -260,13 +260,15 @@ resource "aws_wafv2_web_acl" "app" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "botdef-ip-rate-backstop"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
+  # Request sampling is off on every rule: sampled requests keep full headers and cookies
+  # (including x-admin-token), bypassing the redaction in logging.tf. Metrics stay on.
   visibility_config {
     cloudwatch_metrics_enabled = true
     metric_name                = "botdef-waf-${var.environment}"
-    sampled_requests_enabled   = true
+    sampled_requests_enabled   = false
   }
 }

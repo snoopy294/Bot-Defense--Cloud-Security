@@ -147,3 +147,12 @@ def test_main_writes_checksummed_outputs(tmp_path, monkeypatch):
     assert manifest["sha256"]["joined.jsonl"] == digest
     with pytest.raises(SystemExit):
         join_module.main(["--run", str(tmp_path / "run"), "--condition", "baseline", "--output", str(out)])
+
+
+def test_apigw_match_rate_excludes_waf_blocks():
+    # A WAF-blocked request never reaches API Gateway, so it cannot have an API Gateway row.
+    waf = [{"cf_request_id": "cf-1", "action": "BLOCK", "terminatingruleid": "r", "count_rules": ""},
+           {"cf_request_id": "cf-2", "action": "ALLOW", "terminatingruleid": "Default_Action", "count_rules": ""}]
+    apigw = [{"request_id": "apigw-2", "status": "201"}]
+    joined = join([_req(1, status=403), _req(2)], LABELS, waf, apigw, [])
+    assert match_rates(joined)["apigw_match_rate"] == 1.0

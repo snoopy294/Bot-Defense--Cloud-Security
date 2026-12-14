@@ -1,0 +1,8 @@
+# Copy to backend.hcl and fill from `terraform -chdir=../../bootstrap output backend_hcl`,
+# then change the key. Then: terraform init -backend-config=backend.hcl
+bucket         = "botdef-tfstate-REPLACE_WITH_ACCOUNT_ID"
+key            = "envs/foundation/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "botdef-tflock"
+encrypt        = true
+kms_key_id     = "REPLACE_WITH_STATE_KMS_KEY_ARN"

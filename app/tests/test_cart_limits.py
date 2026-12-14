@@ -162,3 +162,17 @@ def test_negative_limit_is_server_error(tables, monkeypatch):
     result = handler(_event("prod-1", created_at=_old()), None)
     assert result["statusCode"] == 500
     assert _stock(tables) == 5
+
+
+def test_replayed_token_with_cap_on_returns_same_reservation(tables, monkeypatch):
+    monkeypatch.setenv("MAX_RESERVATIONS_PER_SESSION", "1")
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    _session(tables, "sess-1", _old())
+    event = {**_event("prod-1", created_at=_old()), "headers": {"Idempotency-Key": "retry-1"}}
+    first = handler(event, None)
+    second = handler(event, None)
+    assert first["statusCode"] == second["statusCode"] == 201
+    assert json.loads(first["body"]) == json.loads(second["body"])
+    session = tables.Table("Sessions").get_item(Key={"session_id": "sess-1"})["Item"]
+    assert session["reservation_count"] == 1
+    assert _stock(tables) == 4

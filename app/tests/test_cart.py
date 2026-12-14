@@ -55,3 +55,76 @@ def test_cart_sold_out_returns_409(tables):
 def test_cart_unknown_product_returns_404(tables):
     result = handler(_event("missing"), None)
     assert result["statusCode"] == 404
+
+
+def _keyed(product_id: str, key: str, session_id: str = "sess-1") -> dict:
+    return {**_event(product_id, session_id), "headers": {"idempotency-key": key}}
+
+
+def _seed_product(tables, product_id: str, stock: int) -> None:
+    tables.Table("Products").put_item(Item={
+        "product_id": product_id, "catalog_pk": "PRODUCT", "title": product_id,
+        "price": Decimal("9.99"), "stock": stock, "total_units": stock,
+        "drop_at": int(time.time()) - 10,
+    })
+
+
+def _stock_of(tables, product_id: str) -> int:
+    return int(tables.Table("Products").get_item(Key={"product_id": product_id})["Item"]["stock"])
+
+
+def test_replayed_token_returns_same_reservation(tables):
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    first = handler(_keyed("prod-1", "retry-abc"), None)
+    second = handler(_keyed("prod-1", "retry-abc"), None)
+    assert first["statusCode"] == second["statusCode"] == 201
+    assert json.loads(first["body"])["reservation_id"] == json.loads(second["body"])["reservation_id"]
+    assert _stock_of(tables, "prod-1") == 4
+
+
+def test_replay_on_sold_out_product_returns_its_reservation(tables):
+    _seed(tables, drop_at=int(time.time()) - 10, stock=1)
+    first = handler(_keyed("prod-1", "retry-abc"), None)
+    second = handler(_keyed("prod-1", "retry-abc"), None)
+    assert second["statusCode"] == 201
+    assert json.loads(first["body"]) == json.loads(second["body"])
+
+
+def test_replayed_token_different_product_conflicts(tables):
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    _seed_product(tables, "prod-2", 5)
+    assert handler(_keyed("prod-1", "retry-abc"), None)["statusCode"] == 201
+    result = handler(_keyed("prod-2", "retry-abc"), None)
+    assert result["statusCode"] == 409
+    assert json.loads(result["body"]) == {"error": "idempotency_conflict"}
+    assert _stock_of(tables, "prod-2") == 5
+
+
+def test_same_token_other_session_is_independent(tables):
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    a = handler(_keyed("prod-1", "retry-abc", "sess-1"), None)
+    b = handler(_keyed("prod-1", "retry-abc", "sess-2"), None)
+    assert a["statusCode"] == b["statusCode"] == 201
+    assert json.loads(a["body"]) != json.loads(b["body"])
+    assert _stock_of(tables, "prod-1") == 3
+
+
+def test_replay_of_expired_reservation(tables):
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    rid = json.loads(handler(_keyed("prod-1", "retry-abc"), None)["body"])["reservation_id"]
+    tables.Table("Reservations").update_item(Key={"reservation_id": rid}, UpdateExpression="SET #t = :t",
+                                             ExpressionAttributeNames={"#t": "ttl"},
+                                             ExpressionAttributeValues={":t": int(time.time()) - 1})
+    result = handler(_keyed("prod-1", "retry-abc"), None)
+    assert result["statusCode"] == 410
+    assert json.loads(result["body"]) == {"error": "expired"}
+    assert _stock_of(tables, "prod-1") == 4
+
+
+def test_invalid_idempotency_key_rejected(tables):
+    _seed(tables, drop_at=int(time.time()) - 10, stock=5)
+    for key in ("", "x" * 65, "bad key", "a/b"):
+        result = handler(_keyed("prod-1", key), None)
+        assert result["statusCode"] == 400, key
+        assert json.loads(result["body"]) == {"error": "invalid_idempotency_key"}
+    assert _stock_of(tables, "prod-1") == 5

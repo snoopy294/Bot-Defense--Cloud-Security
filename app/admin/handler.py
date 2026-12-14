@@ -26,16 +26,22 @@ def _table(env_key: str):
     return boto3.resource("dynamodb").Table(os.environ[env_key])
 
 
-def _clear_table(table, key_name: str) -> None:
+def _clear_table(table, key_name: str, keep: frozenset = frozenset()) -> int:
+    """Delete every item whose key is not in keep; return how many were deleted."""
+    deleted = 0
     with table.batch_writer() as batch:
-        scan_kwargs = {"ProjectionExpression": key_name}
+        scan_kwargs = {"ProjectionExpression": "#k", "ExpressionAttributeNames": {"#k": key_name}}
         while True:
             resp = table.scan(**scan_kwargs)
             for item in resp.get("Items", []):
+                if item[key_name] in keep:
+                    continue
                 batch.delete_item(Key={key_name: item[key_name]})
+                deleted += 1
             if "LastEvaluatedKey" not in resp:
                 break
             scan_kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+    return deleted
 
 
 @endpoint
@@ -79,8 +85,13 @@ def handler(event: dict, context) -> dict:
         except (TypeError, ValueError, DecimalException) as exc:
             raise InvalidRequest("invalid_number") from exc
 
-    _clear_table(_table("RESERVATIONS_TABLE"), "reservation_id")
-    _clear_table(_table("ORDERS_TABLE"), "order_id")
+    # Run with no traffic: requests that land mid-reset can leave reservations or sessions behind.
+    # Sessions go too, so per-session reservation counters do not carry into the next run.
+    cleared = {
+        "reservations": _clear_table(_table("RESERVATIONS_TABLE"), "reservation_id"),
+        "orders": _clear_table(_table("ORDERS_TABLE"), "order_id"),
+        "sessions": _clear_table(_table("SESSIONS_TABLE"), "session_id"),
+    }
 
     products_table = _table("PRODUCTS_TABLE")
     for product in products:
@@ -97,7 +108,9 @@ def handler(event: dict, context) -> dict:
             "drop_at": product["drop_at"],
         })
 
-    result = json_response(200, {"reset": len(products)})
+    removed = _clear_table(products_table, "product_id", keep=frozenset(seen))
+
+    result = json_response(200, {"reset": len(products), "removed_products": removed, "cleared": cleared})
     log_request(route="POST /admin/reset", method="POST", status=200, start_time=start,
                 session_id=None, product_id=None, outcome="ok", request_id=request_id)
     return result

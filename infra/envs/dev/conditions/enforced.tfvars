@@ -1,4 +1,4 @@
-# Enforced condition: calibrated from the 2026-12-07 baseline ladder
+# Enforced condition: calibrated from the 2026-12-11 baseline ladder
 # (docs/experiment-runbook.md "Calibrate").
 enforce_custom_rules         = true
 max_reservations_per_session = 1

@@ -88,3 +88,29 @@ def test_forged_cookie_gets_fresh_session_timestamp(tables):
     assert result["context"]["is_new_session"] == "true"
     assert result["context"]["session_id"] != forged
     assert abs(int(result["context"]["session_created_at"]) - time.time()) <= 2
+
+
+def test_missing_origin_mode_denies(tables, monkeypatch):
+    # A Lambda deployed without its origin configuration must fail closed, not serve direct traffic.
+    monkeypatch.delenv("ORIGIN_MODE", raising=False)
+    monkeypatch.delenv("ORIGIN_SECRET", raising=False)
+    assert handler(_event(None), None) == {"isAuthorized": False}
+    assert tables.Table("Sessions").scan()["Items"] == []
+
+
+def test_unknown_origin_mode_denies(tables, monkeypatch):
+    monkeypatch.setenv("ORIGIN_MODE", "Direct_Lab")
+    assert handler(_event(None), None) == {"isAuthorized": False}
+
+
+def test_cloudfront_mode_without_secret_denies(tables, monkeypatch):
+    monkeypatch.setenv("ORIGIN_MODE", "cloudfront")
+    monkeypatch.delenv("ORIGIN_SECRET", raising=False)
+    event = {**_event(None), "headers": {"x-origin-verify": ""}}
+    assert handler(event, None) == {"isAuthorized": False}
+
+
+def test_direct_lab_mode_allows_without_header(tables, monkeypatch):
+    monkeypatch.setenv("ORIGIN_MODE", "direct_lab")
+    monkeypatch.delenv("ORIGIN_SECRET", raising=False)
+    assert handler(_event(None), None)["isAuthorized"] is True

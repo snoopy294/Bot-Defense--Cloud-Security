@@ -2,9 +2,12 @@ data "archive_file" "app" {
   type        = "zip"
   source_dir  = "${path.module}/../../../app"
   output_path = "${path.module}/build/app.zip"
+  # The package is built by exclusion, so anything local under app/ ships unless listed here:
+  # keep env files, virtualenvs and bytecode out.
   excludes = concat(
     ["tests", ".pytest_cache", "requirements.txt", "pytest.ini", "README.md"],
-    tolist(fileset("${path.module}/../../../app", "**/__pycache__/**"))
+    flatten([for pattern in ["**/__pycache__/**", "**/.env", "**/.env.*", ".venv/**", "**/*.pyc"] :
+    tolist(fileset("${path.module}/../../../app", pattern))])
   )
 }
 
@@ -15,6 +18,12 @@ locals {
     RESERVATIONS_TABLE = aws_dynamodb_table.reservations.name
     ORDERS_TABLE       = aws_dynamodb_table.orders.name
     ADMIN_SECRET_PARAM = var.admin_secret_param_name
+  }
+  # The authorizer's origin mode is explicit: with ORIGIN_MODE unset, or cloudfront without a
+  # secret, it denies instead of silently allowing direct API access.
+  authorizer_origin_env = var.direct_lab_access ? { ORIGIN_MODE = "direct_lab" } : {
+    ORIGIN_MODE   = "cloudfront"
+    ORIGIN_SECRET = var.origin_secret
   }
 }
 
@@ -47,7 +56,7 @@ resource "aws_lambda_function" "authorizer" {
   #checkov:skip=CKV_AWS_117:Accepted — see note above.
   #checkov:skip=CKV_AWS_50:Accepted — see note above.
   environment {
-    variables = merge(local.common_env, var.direct_lab_access ? {} : { ORIGIN_SECRET = var.origin_secret })
+    variables = merge(local.common_env, local.authorizer_origin_env)
   }
 }
 
@@ -115,11 +124,12 @@ resource "aws_lambda_function" "checkout" {
 }
 
 resource "aws_lambda_function" "admin" {
-  function_name                  = "botdef-fn-admin"
-  role                           = aws_iam_role.admin.arn
-  handler                        = "admin.handler.handler"
-  runtime                        = "python3.12"
-  timeout                        = 5
+  function_name = "botdef-fn-admin"
+  role          = aws_iam_role.admin.arn
+  handler       = "admin.handler.handler"
+  runtime       = "python3.12"
+  # Reset scans and batch-deletes four tables; 5 s was too tight for a full lab dataset.
+  timeout                        = 30
   reserved_concurrent_executions = var.reserved_concurrency
   filename                       = data.archive_file.app.output_path
   source_code_hash               = data.archive_file.app.output_base64sha256

@@ -190,6 +190,9 @@ resource "aws_athena_workgroup" "analytics" {
   configuration {
     enforce_workgroup_configuration    = true
     publish_cloudwatch_metrics_enabled = false
+    # Cancel any query that would scan more than 1 GiB: a runaway query costs money, and the
+    # experiment's partition-pruned joins scan megabytes.
+    bytes_scanned_cutoff_per_query = 1073741824
 
     result_configuration {
       output_location = "s3://${aws_s3_bucket.logs.id}/athena-results/"

@@ -65,6 +65,21 @@ Usage can consume credits; a budget alert is not a spending cap. Destroy the lab
 after collecting evidence. The optional full dev stack has additional costs.
 See [the temporary lab runbook](docs/temporary-aws-lab.md).
 
+## Known limitations
+
+Found or confirmed by the 2026-12-13 engineering review and accepted for a lab:
+
+- Cart stock is consumed at reservation and only an admin reset reclaims it
+  ([app/README.md](app/README.md)).
+- The catalog returns all items in one response; it is sized for small seeds.
+- The experiment's controls stop single-session bots only; session-cycling bots and
+  distributed (multi-IP) attacks are out of reach of this one-IP lab
+  ([results](docs/live-defense-results-2026-12-07.md#limitations)).
+- Viewer TLS follows CloudFront's default-certificate policy; a TLS 1.2 floor needs a custom
+  domain and ACM certificate.
+- No CloudTrail trail; the 90-day Event history is the audit source
+  ([phase 2](docs/phase-2-observability.md)).
+
 ## Build phases
 
 Each phase is a self-contained, resume-worthy increment. See the plan file and `docs/` for detail.

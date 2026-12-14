@@ -6,8 +6,16 @@ data "aws_iam_policy_document" "cwl_to_firehose_trust" {
       type        = "Service"
       identifiers = ["logs.amazonaws.com"]
     }
+    # Only CloudWatch Logs acting for this account and region (confused-deputy guard).
+    condition {
+      test     = "StringLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:*"]
+    }
   }
 }
+
+data "aws_region" "current" {}
 
 resource "aws_iam_role" "cwl_to_firehose" {
   name                 = "botdef-cwl-to-firehose-${var.environment}"

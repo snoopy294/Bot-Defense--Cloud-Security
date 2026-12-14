@@ -120,6 +120,12 @@ one source IP, sequential actors, small samples. In addition:
 - L4 hit the 1800 s time limit in both conditions, in both invocations. All 24 sessions
   per condition started, but the last one in a run can be cut short; the one L4 bot per
   condition without a checkout may be truncation rather than a defense.
+- **Scope of the controls.** The session cap and minimum session age cut orders only for
+  bots that keep one session (L0–L2). Session-cycling bots (L3/L4) are unaffected, and this
+  lab, with every actor on one shared source IP, cannot test distributed attacks or any
+  IP-based control. No WAF rule blocked ladder traffic in either condition
+  (`denials_by_kind` has only `app` denials); the WAF denial seen during verification was the
+  smoke test of the no-cookie rule, separate from the comparison.
 - The CloudFront distribution uses the default certificate, so its
   `minimum_protocol_version = "TLSv1.2_2021"` is not in effect: AWS reports `TLSv1`, and
   every plan shows the difference. A TLS 1.2 floor needs a custom domain and ACM

@@ -10,17 +10,11 @@ data "aws_iam_policy_document" "lambda_trust" {
   }
 }
 
-locals {
-  # Resource="*" here mirrors AWS's own managed AWSLambdaBasicExecutionRole: the log group name
-  # is derived from the function name at invoke time and doesn't exist yet at policy-authoring
-  # time, so it cannot be scoped to a specific ARN up front. This is what triggers CKV_AWS_355 /
-  # CKV_AWS_290 on every role_policy below — accepted, logging-only, not a data-plane action.
-  logs_statement = {
-    Effect   = "Allow"
-    Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
-    Resource = "*"
-  }
-}
+data "aws_region" "current" {}
+data "aws_caller_identity" "current" {}
+
+# Each function writes only to its own log group. The groups are precreated in lambda.tf, so no
+# role needs log-group creation rights or a wildcard resource.
 
 # --- authorizer: PutItem/UpdateItem/GetItem on Sessions only ---
 resource "aws_iam_role" "authorizer" {
@@ -32,8 +26,6 @@ resource "aws_iam_role" "authorizer" {
 resource "aws_iam_role_policy" "authorizer" {
   name = "botdef-fn-authorizer-policy"
   role = aws_iam_role.authorizer.id
-  #checkov:skip=CKV_AWS_355:Accepted — wildcard is only on the shared logs_statement (see locals above), not the DynamoDB actions.
-  #checkov:skip=CKV_AWS_290:Accepted — see note above; log-creation write access is unconstrained by design, matching AWS's managed basic-execution role.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -42,7 +34,14 @@ resource "aws_iam_role_policy" "authorizer" {
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.sessions.arn
       },
-      local.logs_statement,
+      {
+        Effect = "Allow"
+        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [
+          aws_cloudwatch_log_group.authorizer.arn,
+          "${aws_cloudwatch_log_group.authorizer.arn}:*",
+        ]
+      },
     ]
   })
 }
@@ -68,7 +67,14 @@ resource "aws_iam_role_policy" "catalog" {
           "${aws_dynamodb_table.products.arn}/index/*",
         ]
       },
-      local.logs_statement,
+      {
+        Effect = "Allow"
+        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [
+          aws_cloudwatch_log_group.catalog.arn,
+          "${aws_cloudwatch_log_group.catalog.arn}:*",
+        ]
+      },
     ]
   })
 }
@@ -84,8 +90,6 @@ resource "aws_iam_role" "cart" {
 resource "aws_iam_role_policy" "cart" {
   name = "botdef-fn-cart-policy"
   role = aws_iam_role.cart.id
-  #checkov:skip=CKV_AWS_355:Accepted — see note on aws_iam_role_policy.authorizer above.
-  #checkov:skip=CKV_AWS_290:Accepted — see note on aws_iam_role_policy.authorizer above.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -104,7 +108,14 @@ resource "aws_iam_role_policy" "cart" {
         Action   = ["dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.sessions.arn
       },
-      local.logs_statement,
+      {
+        Effect = "Allow"
+        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [
+          aws_cloudwatch_log_group.cart.arn,
+          "${aws_cloudwatch_log_group.cart.arn}:*",
+        ]
+      },
     ]
   })
 }
@@ -119,8 +130,6 @@ resource "aws_iam_role" "checkout" {
 resource "aws_iam_role_policy" "checkout" {
   name = "botdef-fn-checkout-policy"
   role = aws_iam_role.checkout.id
-  #checkov:skip=CKV_AWS_355:Accepted — see note on aws_iam_role_policy.authorizer above.
-  #checkov:skip=CKV_AWS_290:Accepted — see note on aws_iam_role_policy.authorizer above.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -134,12 +143,19 @@ resource "aws_iam_role_policy" "checkout" {
         Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
         Resource = aws_dynamodb_table.orders.arn
       },
-      local.logs_statement,
+      {
+        Effect = "Allow"
+        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [
+          aws_cloudwatch_log_group.checkout.arn,
+          "${aws_cloudwatch_log_group.checkout.arn}:*",
+        ]
+      },
     ]
   })
 }
 
-# --- admin: write Products, delete/scan Reservations+Orders, read the admin secret ---
+# --- admin: reseed Products; scan + batch-delete Reservations, Orders, Sessions and stale Products; read the admin secret ---
 resource "aws_iam_role" "admin" {
   name                 = "botdef-fn-admin"
   assume_role_policy   = data.aws_iam_policy_document.lambda_trust.json
@@ -149,8 +165,6 @@ resource "aws_iam_role" "admin" {
 resource "aws_iam_role_policy" "admin" {
   name = "botdef-fn-admin-policy"
   role = aws_iam_role.admin.id
-  #checkov:skip=CKV_AWS_355:Accepted — see note on aws_iam_role_policy.authorizer above.
-  #checkov:skip=CKV_AWS_290:Accepted — see note on aws_iam_role_policy.authorizer above.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -160,16 +174,28 @@ resource "aws_iam_role_policy" "admin" {
         Resource = aws_dynamodb_table.products.arn
       },
       {
-        Effect   = "Allow"
-        Action   = ["dynamodb:Scan", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]
-        Resource = [aws_dynamodb_table.reservations.arn, aws_dynamodb_table.orders.arn]
+        Effect = "Allow"
+        Action = ["dynamodb:Scan", "dynamodb:BatchWriteItem"]
+        Resource = [
+          aws_dynamodb_table.reservations.arn,
+          aws_dynamodb_table.orders.arn,
+          aws_dynamodb_table.products.arn,
+          aws_dynamodb_table.sessions.arn,
+        ]
       },
       {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
-        Resource = "arn:aws:ssm:*:*:parameter${var.admin_secret_param_name}"
+        Resource = "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter${var.admin_secret_param_name}"
       },
-      local.logs_statement,
+      {
+        Effect = "Allow"
+        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = [
+          aws_cloudwatch_log_group.admin.arn,
+          "${aws_cloudwatch_log_group.admin.arn}:*",
+        ]
+      },
     ]
   })
 }
