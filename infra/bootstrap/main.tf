@@ -173,24 +173,3 @@ resource "aws_s3_bucket_policy" "state_tls_only" {
     }]
   })
 }
-
-# --- DynamoDB table for state locking --------------------------------------
-resource "aws_dynamodb_table" "lock" {
-  name         = var.lock_table_name
-  billing_mode = "PAY_PER_REQUEST" # always-free-tier friendly; no idle cost
-  hash_key     = "LockID"
-
-  attribute {
-    name = "LockID"
-    type = "S"
-  }
-
-  point_in_time_recovery {
-    enabled = true
-  }
-
-  server_side_encryption {
-    enabled     = true
-    kms_key_arn = aws_kms_key.state.arn # CMK, satisfies CKV_AWS_119
-  }
-}

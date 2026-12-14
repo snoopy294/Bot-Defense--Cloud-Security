@@ -1,7 +1,7 @@
 # bootstrap
 
-One-time, **local-state** Terraform that creates the remote backend (S3 state bucket + DynamoDB
-lock table) used by every other config. Run it first. See `docs/phase-0-foundation.md` §2.
+One-time, **local-state** Terraform that creates the remote backend (S3 state bucket +
+state KMS key; locking uses S3 lock files) used by every other config. Run it first. See `docs/phase-0-foundation.md` §2.
 
 ```powershell
 terraform init && terraform apply

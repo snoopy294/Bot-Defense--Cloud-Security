@@ -9,9 +9,3 @@ variable "state_bucket_prefix" {
   type        = string
   default     = "botdef-tfstate"
 }
-
-variable "lock_table_name" {
-  description = "DynamoDB table name used for Terraform state locking."
-  type        = string
-  default     = "botdef-tflock"
-}

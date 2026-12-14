@@ -119,6 +119,23 @@ def test_state_backend_selects_cmk():
     assert '"s3:PutObject"' in policy
 
 
+def test_state_locking_uses_s3_lock_files():
+    # The S3 backend's dynamodb_table is deprecated; every backend uses use_lockfile.
+    for root in ("dev", "foundation"):
+        example = (ROOT / f"infra/envs/{root}/backend.hcl.example").read_text(encoding="utf-8")
+        assert re.search(r"^use_lockfile\s*=\s*true", example, re.M), root
+        assert "dynamodb_table" not in example, root
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    assert deploy.count('-backend-config="use_lockfile=true"') == 2
+    assert "dynamodb_table" not in deploy and "LOCK_TABLE" not in deploy
+    outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
+    assert "use_lockfile   = true" in outputs and "dynamodb" not in outputs
+    # The deploy role may write the dev lock file, and nothing else beside the dev state.
+    state = [s for s in _policy_statements("infra/envs/foundation/main.tf", "deploy") if '"s3:PutObject"' in s]
+    keys = set(re.findall(r'"\$\{local\.state_bucket_arn\}/([^"]+)"', state[0]))
+    assert keys == {"envs/dev/terraform.tfstate", "envs/dev/terraform.tfstate.tflock"}, keys
+
+
 def _variable_block(path: str, name: str) -> str:
     text = (ROOT / path).read_text(encoding="utf-8")
     start = text.index(f'variable "{name}"')

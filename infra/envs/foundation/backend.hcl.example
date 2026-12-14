@@ -3,6 +3,6 @@
 bucket         = "botdef-tfstate-REPLACE_WITH_ACCOUNT_ID"
 key            = "envs/foundation/terraform.tfstate"
 region         = "us-east-1"
-dynamodb_table = "botdef-tflock"
+use_lockfile   = true # S3 native locking: <key>.tflock next to the state
 encrypt        = true
 kms_key_id     = "REPLACE_WITH_STATE_KMS_KEY_ARN"

@@ -38,7 +38,6 @@ jobs:
       TF_VAR_budget_alert_email: ${{ vars.BUDGET_ALERT_EMAIL }}
       TF_STATE_KMS_KEY_ARN: ${{ vars.TF_STATE_KMS_KEY_ARN }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-      TF_STATE_LOCK_TABLE: ${{ vars.TF_STATE_LOCK_TABLE }}
       ROLE_ARN: ${{ vars.AWS_PLAN_ROLE_ARN }}
       CONDITION: ${{ inputs.condition }}
     defaults:
@@ -51,7 +50,7 @@ jobs:
       - name: Validate deployment configuration
         shell: bash
         run: |
-          for name in TF_STATE_BUCKET TF_STATE_LOCK_TABLE TF_VAR_budget_alert_email TF_STATE_KMS_KEY_ARN ROLE_ARN; do
+          for name in TF_STATE_BUCKET TF_VAR_budget_alert_email TF_STATE_KMS_KEY_ARN ROLE_ARN; do
             if [ -z "${!name}" ]; then
               echo "::error::Missing repository variable for $name (see docs/phase-0-foundation.md)"
               exit 1
@@ -72,11 +71,11 @@ jobs:
             -backend-config="bucket=$TF_STATE_BUCKET" \
             -backend-config="key=envs/dev/terraform.tfstate" \
             -backend-config="region=us-east-1" \
-            -backend-config="dynamodb_table=$TF_STATE_LOCK_TABLE" \
+            -backend-config="use_lockfile=true" \
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=$TF_STATE_KMS_KEY_ARN"
       - name: Terraform plan
-        # Read-only role: no lock-table writes, so no state lock. The concurrency group
+        # Read-only role: it can't write the S3 lock file, so no state lock. The concurrency group
         # above keeps deploy-dev runs from overlapping.
         run: terraform plan -input=false -lock=false -var-file="conditions/$CONDITION.tfvars" -out=tfplan
       - name: Summarize experiment controls in the plan
@@ -107,7 +106,6 @@ jobs:
       TF_VAR_budget_alert_email: ${{ vars.BUDGET_ALERT_EMAIL }}
       TF_STATE_KMS_KEY_ARN: ${{ vars.TF_STATE_KMS_KEY_ARN }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-      TF_STATE_LOCK_TABLE: ${{ vars.TF_STATE_LOCK_TABLE }}
       ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       CONDITION: ${{ inputs.condition }}
     defaults:
@@ -120,7 +118,7 @@ jobs:
       - name: Validate deployment configuration
         shell: bash
         run: |
-          for name in TF_STATE_BUCKET TF_STATE_LOCK_TABLE TF_VAR_budget_alert_email TF_STATE_KMS_KEY_ARN ROLE_ARN; do
+          for name in TF_STATE_BUCKET TF_VAR_budget_alert_email TF_STATE_KMS_KEY_ARN ROLE_ARN; do
             if [ -z "${!name}" ]; then
               echo "::error::Missing repository variable for $name (see docs/phase-0-foundation.md)"
               exit 1
@@ -141,7 +139,7 @@ jobs:
             -backend-config="bucket=$TF_STATE_BUCKET" \
             -backend-config="key=envs/dev/terraform.tfstate" \
             -backend-config="region=us-east-1" \
-            -backend-config="dynamodb_table=$TF_STATE_LOCK_TABLE" \
+            -backend-config="use_lockfile=true" \
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=$TF_STATE_KMS_KEY_ARN"
       - name: Terraform plan

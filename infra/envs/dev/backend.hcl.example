@@ -3,7 +3,7 @@
 bucket         = "botdef-tfstate-REPLACE_WITH_ACCOUNT_ID"
 key            = "envs/dev/terraform.tfstate"
 region         = "us-east-1"
-dynamodb_table = "botdef-tflock"
+use_lockfile   = true # S3 native locking: <key>.tflock next to the state
 encrypt        = true
 # Without kms_key_id the backend sends SSE AES256 explicitly and skips the bootstrap CMK;
 # the state bucket policy now refuses such writes.

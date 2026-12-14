@@ -31,7 +31,7 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 
 | Root | Applied by | State key | Owns |
 | --- | --- | --- | --- |
-| `infra/bootstrap` | admin, once | local | state bucket, lock table, state KMS key |
+| `infra/bootstrap` | admin, once | local | state bucket, state KMS key |
 | `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, budget |
 | `infra/envs/dev` | CI (`deploy-dev`) or the operator (`scripts/dev.ps1`) | `envs/dev/terraform.tfstate` | the experiment stack: app, logging, WAF + CloudFront |
 
@@ -45,7 +45,7 @@ the deploy, plan and operator roles, and the boundary itself. A compromised work
 ```powershell
 cd infra/bootstrap
 terraform init
-terraform apply          # encrypted, versioned state bucket + lock table + CMK
+terraform apply          # encrypted, versioned state bucket + CMK
 terraform output backend_hcl
 ```
 
@@ -114,7 +114,7 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
 2. In the repo: **Settings → Secrets and variables → Actions → Variables**, add the repository
    variables `AWS_ROLE_ARN` (the foundation's `github_actions_role_arn` output),
    `AWS_PLAN_ROLE_ARN` (`github_actions_plan_role_arn`),
-   `TF_STATE_BUCKET`, `TF_STATE_LOCK_TABLE`, `TF_STATE_KMS_KEY_ARN` and `BUDGET_ALERT_EMAIL`.
+   `TF_STATE_BUCKET`, `TF_STATE_KMS_KEY_ARN` and `BUDGET_ALERT_EMAIL`.
 3. **Settings → Environments**: create `dev`, with yourself as a required reviewer and a
    deployment branch policy that allows only `main`. The deploy role trusts only the
    `environment:dev` subject, so a workflow outside this environment gets no credentials.
@@ -124,7 +124,7 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
    from `main`, with a condition) plans first with the read-only plan role, no approval needed:
    that role trusts only `ref:refs/heads/main`, has `ReadOnlyAccess` capped by the boundary,
    may decrypt state but not write it, and is denied the app secret, table items and request
-   logs. The plan runs with `-lock=false` because the role can't write the lock table. With
+   logs. The plan runs with `-lock=false` because the role can't write the S3 lock file. With
    `apply` set, the `apply` job then waits for your approval in the `dev` environment, assumes
    the deploy role, plans again with the lock, and applies. Confirm there are **zero** access
    keys stored anywhere.
@@ -135,7 +135,7 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
 | --- | --- | --- |
 | `dev.ps1 -Action destroy -Condition <c>` | everything in the dev root: app, logging, WAF, CloudFront, alarms, the origin secret | foundation; SSM parameter `/botdef/...` admin token (made out of band); old state versions in the bucket; local `infra/modules/app/build/` archives |
 | `terraform destroy` in `infra/envs/foundation` (admin, by hand; the wrapper refuses) | OIDC provider, deploy role, operator user + role, boundary, budget | the operator's console password and MFA device go with the user; state versions; KMS key |
-| `terraform destroy` in `infra/bootstrap` | state bucket (must be empty, versions included), lock table | KMS key in its 7-day pending-deletion window |
+| `terraform destroy` in `infra/bootstrap` | state bucket (must be empty, versions included) | KMS key in its 7-day pending-deletion window |
 
 Destroy in reverse order: dev, foundation, bootstrap. The bootstrap backend can stay between
 sessions; it costs effectively nothing. Delete the SSM parameter by hand
