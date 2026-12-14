@@ -9,7 +9,7 @@ data "aws_iam_policy_document" "firehose_trust" {
   }
 }
 
-# One delivery role for both streams, scoped to only this bucket.
+# One delivery role for both streams, scoped to their prefixes in this bucket.
 resource "aws_iam_role" "firehose" {
   name                 = "botdef-firehose-delivery-${var.environment}"
   assume_role_policy   = data.aws_iam_policy_document.firehose_trust.json
@@ -25,17 +25,21 @@ resource "aws_iam_role_policy" "firehose" {
       {
         Effect = "Allow"
         Action = [
-          "s3:PutObject",
           "s3:GetBucketLocation",
           "s3:ListBucket",
-          "s3:AbortMultipartUpload",
           "s3:ListBucketMultipartUploads",
-          "s3:GetObject",
-          "s3:PutObjectAcl",
         ]
+        Resource = aws_s3_bucket.logs.arn
+      },
+      {
+        # Object writes only under the two streams' data and error-output prefixes.
+        Effect = "Allow"
+        Action = ["s3:PutObject", "s3:AbortMultipartUpload"]
         Resource = [
-          aws_s3_bucket.logs.arn,
-          "${aws_s3_bucket.logs.arn}/*",
+          "${aws_s3_bucket.logs.arn}/app/*",
+          "${aws_s3_bucket.logs.arn}/app-errors/*",
+          "${aws_s3_bucket.logs.arn}/apigw/*",
+          "${aws_s3_bucket.logs.arn}/apigw-errors/*",
         ]
       },
       {

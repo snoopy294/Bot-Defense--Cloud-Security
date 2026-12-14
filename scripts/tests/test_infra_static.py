@@ -178,3 +178,37 @@ def test_admin_reset_grants_and_timeout():
         assert f"aws_dynamodb_table.{table}.arn" in scan.group(1), table
     fn = _resource_block("infra/modules/app/lambda.tf", "aws_lambda_function", "admin")
     assert re.search(r"^\s*timeout\s*=\s*30\s*$", fn, re.M)
+
+
+def test_lambda_logs_scoped_to_own_group():
+    # Every function's log group is precreated, so no role needs logs on "*" or CreateLogGroup.
+    text = (ROOT / "infra/modules/app/iam.tf").read_text(encoding="utf-8")
+    assert not re.search(r'Resource\s*=\s*"\*"', text)
+    assert "logs:CreateLogGroup" not in text
+    for fn in ("authorizer", "catalog", "cart", "checkout", "admin"):
+        policy = _resource_block("infra/modules/app/iam.tf", "aws_iam_role_policy", fn)
+        assert f"aws_cloudwatch_log_group.{fn}.arn" in policy, fn
+        for other in {"authorizer", "catalog", "cart", "checkout", "admin"} - {fn}:
+            assert f"aws_cloudwatch_log_group.{other}.arn" not in policy, (fn, other)
+
+
+def test_admin_ssm_arn_pinned():
+    text = (ROOT / "infra/modules/app/iam.tf").read_text(encoding="utf-8")
+    assert "arn:aws:ssm:*:*" not in text
+    assert ("arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}"
+            ":parameter${var.admin_secret_param_name}") in text
+
+
+def test_firehose_role_minimal():
+    policy = _resource_block("infra/modules/logging/firehose.tf", "aws_iam_role_policy", "firehose")
+    assert "s3:PutObjectAcl" not in policy and "s3:GetObject" not in policy
+    assert '"${aws_s3_bucket.logs.arn}/*"' not in policy
+    for prefix in ("app", "app-errors", "apigw", "apigw-errors"):
+        assert f'"${{aws_s3_bucket.logs.arn}}/{prefix}/*"' in policy, prefix
+
+
+def test_cwl_trust_has_source_condition():
+    text = (ROOT / "infra/modules/logging/subscriptions.tf").read_text(encoding="utf-8")
+    trust = text[text.index('data "aws_iam_policy_document" "cwl_to_firehose_trust"'):text.index('resource "aws_iam_role" "cwl_to_firehose"')]
+    assert re.search(r'variable\s*=\s*"aws:SourceArn"', trust)
+    assert 'arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:*' in trust
