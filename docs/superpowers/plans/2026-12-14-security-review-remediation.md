@@ -261,7 +261,7 @@ Order matters. Do this **after** Task 5 is applied (the foundation root owns the
 - [x] **Step 3 (operator, outward-facing, confirm first):**
   - `gh api -X PUT repos/snoopy294/Bot-Defense--Cloud-Security/environments/dev` with `deployment_branch_policy={protected_branches:true,custom_branch_policies:false}` and the user as required reviewer.
   - Add a ruleset on `main`: require a PR, require status checks (`project-checks`, the iac-scan job names), block force-push and deletion. No approval count, since this is a solo repo.
-- [ ] **Step 4 (operator):** Apply the foundation root (trust update). Dispatch `deploy-dev` with `apply=false`: the plan job succeeds, and apply waits for review.
+- [x] **Step 4 (operator):** Apply the foundation root (trust update). Dispatch `deploy-dev` with `apply=false`: the plan job succeeds, and apply waits for review.
 - [x] **Step 5:** Commit `ci: gate dev applies behind a protected environment`.
 
 ---
@@ -288,3 +288,4 @@ Every step in Tasks 0-12 is done; Task 13 waits for this branch to merge.
 - **Operator access:** `botdef-operator` has a console password and a passkey. The `aws login` session satisfies `aws:MultiFactorAuthPresent`, so no `mfa_serial`; role chaining caps each assume at 1 h (`duration_seconds = 3600`). Profiles: `botdef-admin` (root, bootstrap and foundation only), `botdef-user`, `botdef` (the role). Verified: reads work, self-modification is denied, dev plan runs.
 - **Task 13 deviation (decided before implementing):** Step 2's split, with a credential-free `plan` job, can't work with a single role that trusts only `environment:dev`, because the plan job would get no credentials. Trusting both jobs would hand the unreviewed job write power. So one `terraform` job runs in `environment: dev`, and every run, plan-only included, waits for approval. The split returns with a read-only plan role (follow-up).
 - **Task 6 on live data:** re-summarizing 2026-12-11 with the fixed summarizer leaves every headline number unchanged. All 36 enforced bot denials are `app` (reservation limit); none are WAF or inferred; the human false-positive rate stays 0%.
+- **Task 13 applied:** environment `dev` (reviewer snoopy294, `main` only) and ruleset `protect-main` (PR plus `test`/`scan`, no force-push or deletion) created. Merged as #28. Foundation apply: 1 changed (deploy-role trust `ref:refs/heads/main` -> `environment:dev`). A `deploy-dev` dispatch with `apply=false` waited in `dev`, and once approved, OIDC, init with the CMK and plan all succeeded (84 to add, 0 to destroy). Apply was skipped. All tasks are complete.
