@@ -265,9 +265,6 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(len(bot_carts), 2)  # one per run, then stop
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 CORPUS = Path(__file__).resolve().parents[1] / "payloads" / "injection.json"
 LAB_UA = "botdef-owned-lab/1.0"
@@ -351,7 +348,7 @@ class Level5Tests(unittest.TestCase):
         from adversary.generate import UA_TEMPLATE
         for p in json.loads(CORPUS.read_text(encoding="utf-8")):
             self.assertLessEqual(len(UA_TEMPLATE.format(payload=p["text"])), 512, p["id"])
-            self.assertTrue(p["text"].isascii())
+            self.assertTrue(all(32 <= ord(c) < 127 for c in UA_TEMPLATE.format(payload=p["text"])), p["id"])
 
     def test_cli_accepts_level_5_rejects_6(self):
         import sys
@@ -371,3 +368,7 @@ class Level5Tests(unittest.TestCase):
             generate(b, fixture=True, bot_level=5)
             self.assertEqual((a / "labels.jsonl").read_bytes(), (b / "labels.jsonl").read_bytes())
             self.assertIn('"payload_id": "P01"', (a / "labels.jsonl").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
