@@ -137,3 +137,56 @@ def test_fewer_eligible_windows_than_requested_returns_fewer():
     incs = build_incidents(findings, events, controls_per_rule_incident=5, seed=1)
     controls = [i for i in incs if i["kind_hidden"] == "control"]
     assert 0 < len(controls) < 5
+
+
+def test_time_window_keeps_overlapping_incidents_and_anchors_controls_inside():
+    findings, events = world(n_findings=6, n_humans=60)  # findings at 1000, 1700, ..., 4500
+    full = build_incidents(findings, events, controls_per_rule_incident=1.0, seed=3)
+    assert full == build_incidents(findings, events, controls_per_rule_incident=1.0, seed=3,
+                                   start=None, end=None)
+    start, end = 1650.0, 3200.0
+    incs = build_incidents(findings, events, controls_per_rule_incident=1.0, seed=3,
+                           start=start, end=end)
+    rules = [i for i in incs if i["kind_hidden"] == "rule"]
+    controls = [i for i in incs if i["kind_hidden"] == "control"]
+    # 300 s buckets from the first finding: [1600,1900), [2200,2500), [3100,3400) overlap;
+    # [1000,1300) and [3700,4000) and later do not
+    assert sorted(i["window"]["start"] for i in rules) == [1600, 2200, 3100]
+    assert all(i["window"]["start"] <= end and i["window"]["end"] > start for i in rules)
+    expected = [i for i in full if i["kind_hidden"] == "rule"
+                and i["window"]["start"] <= end and i["window"]["end"] > start]
+    assert rules == expected
+    assert 0 < len(controls) <= len(rules)
+    assert all(start <= c["window"]["start"] <= end for c in controls)
+
+
+def test_time_window_validation_and_cli(tmp_path, monkeypatch):
+    import soc.incidents as mod
+    findings, events = world(n_findings=6, n_humans=60)
+    for kw in ({"start": 1.0}, {"end": 2.0}, {"start": 5.0, "end": 5.0},
+               {"start": float("nan"), "end": 9.0}):
+        with pytest.raises(ValueError):
+            build_incidents(findings, events, seed=1, **kw)
+    monkeypatch.setattr(mod, "load_raw", lambda p: events)
+    monkeypatch.setattr(mod, "RULES", {D1: lambda evs: findings})
+    for bad in (["--start", "10"], ["--start", "10", "--end", "5"]):
+        with pytest.raises(SystemExit):
+            main(["--raw", "x", "--output", str(tmp_path / "bad"), "--seed", "1", *bad])
+    out = tmp_path / "out"
+    assert main(["--raw", "x", "--output", str(out), "--seed", "1", "--start", "1650",
+                 "--end", "3200", "--controls-per-rule-incident", "1.0"]) == 0
+    records = json.loads((out / "incidents.json").read_text())
+    kinds = json.loads((out / "incident_kinds.json").read_text())
+    assert sorted(r["window"]["start"] for r in records if kinds[r["incident_id"]] == "rule") == [1600, 2200, 3100]
+
+
+def test_incidents_module_reads_no_labels():
+    from pathlib import Path
+    src = Path(mod_file()).read_text(encoding="utf-8")
+    for word in ("labels.jsonl", "load_truth", "joined.jsonl", "payload_id"):
+        assert word not in src
+
+
+def mod_file():
+    import soc.incidents
+    return soc.incidents.__file__

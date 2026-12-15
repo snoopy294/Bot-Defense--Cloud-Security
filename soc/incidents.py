@@ -12,6 +12,7 @@ import argparse
 import bisect
 import hashlib
 import json
+import math
 import random
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def _make(kind: str, seed: int, rule_id: str, severity: str, start: float, windo
 
 
 def _controls(findings, events, existing, severity, n_controls, window_s, max_sessions,
-              seed, rng) -> list[dict]:
+              seed, rng, span=None) -> list[dict]:
     """Pick control windows [ts, ts+window_s) anchored at a reserving (POST /cart) event.
 
     Anchoring at a listed activity time mirrors rule windows (which start at a finding
@@ -54,7 +55,7 @@ def _controls(findings, events, existing, severity, n_controls, window_s, max_se
     ts falls inside it. Human-only (unflagged) candidates are preferred, about 1/3 of
     controls are mixed. Selected controls never overlap each other and never duplicate
     an existing incident id. If fewer eligible windows exist than requested, fewer
-    controls are returned.
+    controls are returned. With span=(start, end), only anchors inside it are candidates.
     """
     carts = sorted((e.ts, e.session_hash) for e in events
                    if e.route == RESERVE_ROUTE and e.session_hash is not None)
@@ -63,6 +64,8 @@ def _controls(findings, events, existing, severity, n_controls, window_s, max_se
     flagged_by_ts = sorted(findings, key=lambda f: f.ts)
     candidates = []
     for t in sorted(set(cart_ts)):
+        if span is not None and not span[0] <= t <= span[1]:
+            continue
         lo, hi = bisect.bisect_left(cart_ts, t), bisect.bisect_left(cart_ts, t + window_s)
         members = sorted({h for _, h in carts[lo:hi]})
         flo = bisect.bisect_left(finding_ts, t)
@@ -102,7 +105,18 @@ def _controls(findings, events, existing, severity, n_controls, window_s, max_se
 
 def build_incidents(findings: list[Finding], events: list[Event], *, window_s: int = 300,
                     max_sessions: int = 20, controls_per_rule_incident: float = 0.5,
-                    seed: int) -> list[dict]:
+                    seed: int, start: float | None = None, end: float | None = None) -> list[dict]:
+    """Rule incidents plus blind controls. With start/end (epoch seconds, a wall-clock span
+    chosen without labels, e.g. a run's manifest times), only rule incidents whose window
+    overlaps [start, end] are kept, the control count follows the kept ones, and controls are
+    anchored inside the span. Rules still see every event, so findings do not depend on it."""
+    if (start is None) != (end is None):
+        raise ValueError("start and end go together")
+    span = None
+    if start is not None:
+        if not (math.isfinite(start) and math.isfinite(end) and start < end):
+            raise ValueError("need finite start < end")
+        span = (float(start), float(end))
     rng = random.Random(seed)
     severity = {f.rule_id: f.severity for f in findings}
 
@@ -123,10 +137,13 @@ def build_incidents(findings: list[Finding], events: list[Event], *, window_s: i
                                    [f.session_hash for f in fs], max_sessions,
                                    [f.finding_id for f in fs]))
 
+    if span is not None:
+        incidents = [i for i in incidents
+                     if i["window"]["start"] <= span[1] and i["window"]["end"] > span[0]]
     n_controls = round(controls_per_rule_incident * len(incidents))
     if n_controls and events and severity:
         incidents.extend(_controls(findings, events, incidents, severity, n_controls,
-                                   window_s, max_sessions, seed, rng))
+                                   window_s, max_sessions, seed, rng, span))
 
     incidents.sort(key=lambda i: (i["window"]["start"], i["incident_id"]))
     ids = [i["incident_id"] for i in incidents]
@@ -152,7 +169,16 @@ def main(argv=None) -> int:
     parser.add_argument("--window-s", type=int, default=300)
     parser.add_argument("--max-sessions", type=int, default=20)
     parser.add_argument("--controls-per-rule-incident", type=float, default=0.5)
+    parser.add_argument("--start", type=float,
+                        help="epoch seconds; keep incidents whose window overlaps [start, end] "
+                             "(label-free: take it from the run manifests' wall-clock times)")
+    parser.add_argument("--end", type=float, help="epoch seconds; see --start")
     args = parser.parse_args(argv)
+    if (args.start is None) != (args.end is None):
+        parser.error("--start and --end go together")
+    if args.start is not None and not (math.isfinite(args.start) and math.isfinite(args.end)
+                                       and args.start < args.end):
+        parser.error("--start must be < --end (finite epoch seconds)")
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("output directory must be empty")
     events = load_raw(args.raw)
@@ -160,7 +186,7 @@ def main(argv=None) -> int:
     incidents = build_incidents(findings, events, window_s=args.window_s,
                                 max_sessions=args.max_sessions,
                                 controls_per_rule_incident=args.controls_per_rule_incident,
-                                seed=args.seed)
+                                seed=args.seed, start=args.start, end=args.end)
     args.output.mkdir(parents=True, exist_ok=True)
     _dump(args.output / "incidents.json", analyst_records(incidents))
     _dump(args.output / "incident_kinds.json", {i["incident_id"]: i["kind_hidden"] for i in incidents})
