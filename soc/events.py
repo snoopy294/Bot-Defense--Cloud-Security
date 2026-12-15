@@ -100,8 +100,15 @@ def _build(app_rows: list[dict], apigw_rows: list[dict]) -> list[Event]:
 
 
 def load_raw(raw_dir: Path) -> list[Event]:
+    """Events from a raw log export (<raw_dir>/app and <raw_dir>/apigw). Raises ValueError when
+    neither subdirectory exists or nothing loads, so a mistyped path cannot pass as empty data."""
     raw_dir = Path(raw_dir)
-    return _build(_read_lines(raw_dir / "app"), _read_lines(raw_dir / "apigw"))
+    if not (raw_dir / "app").is_dir() and not (raw_dir / "apigw").is_dir():
+        raise ValueError(f"{raw_dir} has neither app/ nor apigw/ (not a raw log export)")
+    events = _build(_read_lines(raw_dir / "app"), _read_lines(raw_dir / "apigw"))
+    if not events:
+        raise ValueError(f"no events loaded from {raw_dir}")
+    return events
 
 
 def load_athena(client, database: str, workgroup: str, start: datetime, end: datetime) -> list[Event]:

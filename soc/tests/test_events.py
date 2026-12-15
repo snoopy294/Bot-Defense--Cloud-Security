@@ -3,6 +3,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from experiment.athena import partition_filter
 from soc.events import Event, load_athena, load_raw, sessions
 
@@ -117,3 +119,13 @@ def test_load_athena_uses_partition_filter():
         assert forbidden not in joined
     (event,) = events
     assert (event.ts, event.status, event.source_ip, event.session_hash) == (50.5, 200, "1.1.1.1", SESSION_A)
+
+
+def test_load_raw_refuses_a_path_that_is_not_a_raw_export(tmp_path):
+    with pytest.raises(ValueError, match="neither app/ nor apigw/"):
+        load_raw(tmp_path / "typo")
+    (tmp_path / "empty" / "app").mkdir(parents=True)
+    with pytest.raises(ValueError, match="no events"):
+        load_raw(tmp_path / "empty")
+    _write(tmp_path / "ok" / "apigw" / "x.jsonl", [_gw("r1", 5.0, "GET /products")])
+    assert [e.request_id for e in load_raw(tmp_path / "ok")] == ["r1"]

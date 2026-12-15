@@ -85,7 +85,10 @@ def test_cli_refuses_existing_output(tmp_path):
 def test_cli_writes_outputs(tmp_path):
     d = write_join(tmp_path / "j", [{"server_session": "a" * 64, "label": "bot", "level": 3}])
     raw = tmp_path / "raw"
-    raw.mkdir()
+    (raw / "app").mkdir(parents=True)
+    (raw / "app" / "a.jsonl").write_text(json.dumps(
+        {"ts": 1.0, "request_id": "r1", "session_id": "a" * 64, "route": "GET /products",
+         "status": 200, "product_id": None, "outcome": "ok"}) + "\n")
     out = tmp_path / "out"
     assert evaluate.main(["rules", "--raw", str(raw), "--joins", str(d), "--output", str(out)]) == 0
     assert D1 in json.loads((out / "rules.json").read_text())["rules"]
