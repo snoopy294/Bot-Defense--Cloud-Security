@@ -476,7 +476,7 @@ def test_analyst_role_has_explicit_write_deny():
 def test_analyst_allows_are_the_spec_list_only():
     assert {k: sorted(v) for k, v in _analyst_actions().items()} == {
         "athena": ["athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
-                   "athena:StartQueryExecution"],
+                   "athena:StartQueryExecution", "athena:StopQueryExecution"],
         "glue_read": ["glue:GetDatabase", "glue:GetPartition", "glue:GetPartitions", "glue:GetTable"],
         "bucket": ["s3:GetBucketLocation", "s3:ListBucket"],
         "read_logs": ["s3:GetObject"],
@@ -495,7 +495,8 @@ def test_analyst_allows_are_the_spec_list_only():
     bucket = "local.analyst_logs_bucket"
     assert got == {
         "AnalystAthenaQueries": (["athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
-                                  "athena:StartQueryExecution"], "[local.analyst_workgroup_arn]"),
+                                  "athena:StartQueryExecution", "athena:StopQueryExecution"],
+                                 "[local.analyst_workgroup_arn]"),
         "AnalystGlueRead": (["glue:GetDatabase", "glue:GetPartition", "glue:GetPartitions", "glue:GetTable"],
                             '[ "arn:aws:glue:${var.region}:${local.account_id}:catalog", '
                             '"arn:aws:glue:${var.region}:${local.account_id}:database/botdef_logs_dev", '
@@ -513,6 +514,13 @@ def test_analyst_allows_are_the_spec_list_only():
     fm = [s for s in allows if "AnalystInvokeModelOnlyViaProfile" in s][0]
     assert 'variable = "bedrock:InferenceProfileArn"' in fm and "local.analyst_profile_arns" in fm
     assert "arn:aws:bedrock:us-*::foundation-model/${m.model_id}" in _analyst_text()
+
+
+def test_analyst_can_cancel_its_timed_out_queries():
+    # experiment/athena.py calls stop_query_execution on timeout; without the allow the NotAction
+    # deny would block it and the query would keep running.
+    assert "stop_query_execution" in Path("experiment/athena.py").read_text(encoding="utf-8")
+    assert "athena:StopQueryExecution" in _analyst_actions()["athena"]
 
 
 def test_boundary_protects_analyst_role_from_bounded_roles():

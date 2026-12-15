@@ -10,7 +10,7 @@ locals {
   # The single source of the analyst's allowed actions: the allow statements use the groups, and the
   # NotAction deny below flattens all of them, so allow and deny cannot drift apart.
   analyst_actions = {
-    athena        = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"]
+    athena        = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup", "athena:StopQueryExecution"]
     glue_read     = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions", "glue:GetPartition"]
     bucket        = ["s3:GetBucketLocation", "s3:ListBucket"]
     read_logs     = ["s3:GetObject"]
@@ -59,6 +59,7 @@ data "aws_iam_policy_document" "analyst_allow" {
   statement {
     sid = "AnalystAthenaQueries"
     # GetWorkGroup: the engine validates the workgroup's result and scan settings.
+    # StopQueryExecution: experiment/athena.py cancels a query that hits its deadline.
     actions   = local.analyst_actions.athena
     resources = [local.analyst_workgroup_arn]
   }
