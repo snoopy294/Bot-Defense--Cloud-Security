@@ -2,13 +2,24 @@
   "id": "D2-fresh-session-burst",
   "title": "Burst of fresh sessions reserving within seconds of first contact",
   "description": "Cookie-cycling bots drop their cookie jar every attempt, so each attempt is a new session that reserves (POST /cart) seconds after its first request (the authorizer new_session line). The rule flags a cart whose session age is at most max_age_s when at least min_sessions distinct such fresh sessions reserved within the trailing window_s.",
-  "owasp_oat": ["OAT-005", "OAT-021"],
-  "severity": "high",
-  "severity_rationale": "Several distinct sessions reserving within seconds of creation inside one window is a rate/shape signal that individual humans rarely produce, and it directly maps to inventory hoarding; it is rated above D1 because it needs a burst, not one session, to fire.",
-  "data_sources": ["app logs (route, session_id, request_id, ts)", "API Gateway authorizer logs (first event of a session)"],
+  "owasp_oat": [
+    "OAT-005",
+    "OAT-021"
+  ],
+  "severity": "low",
+  "severity_rationale": "Rated low to match measured performance: at the only zero-human-FP calibration point the rule catches about 2.6% of cycling-bot reservations, so it is a weak corroborating signal, not a primary detector. The behavior it targets (many fresh sessions reserving within seconds) maps to inventory hoarding, which would justify a higher rating only if recall improved.",
+  "data_sources": [
+    "app logs (route, session_id, request_id, ts)",
+    "API Gateway authorizer logs (first event of a session)"
+  ],
   "false_positive_notes": "Flash-sale rushes where many real shoppers arrive and reserve quickly, or NAT/shared-office crowds, can produce bursts of fast fresh sessions. Calibrated to zero human false positives on one day of lab traffic only.",
-  "known_evasions": "A bot that dwells longer than max_age_s before reserving, spreads attempts so fewer than min_sessions land in one window, or reuses cookies avoids the rule.",
+  "known_evasions": "Slow the cycle rate below the threshold (fewer than min_sessions fresh carts per window_s), dwell longer than max_age_s before reserving, or reuse cookies. At the calibrated point most cycling bots already evade it without trying.",
   "calibrated_on": "2026-12-07",
   "status": "experimental",
-  "parameters": {"max_age_s": 5, "window_s": 60, "min_sessions": 6}
+  "parameters": {
+    "max_age_s": 5,
+    "window_s": 60,
+    "min_sessions": 6
+  },
+  "calibration_result": "Calibrated on 2026-12-07 only, 48 grid points (max_age_s 5/10/20/40, window_s 60/120/300, min_sessions 2/3/4/6). Only 1 of 48 points had 0 human false positives: max_age_s=5, window_s=60, min_sessions=6, with cycling recall 9/349 (about 2.6%) and 0/146 human FPs. Looser points flag at least 4 humans because humans in the lab also reserve within 10 s of first contact. Recall is low, so status is experimental."
 }
