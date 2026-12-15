@@ -386,3 +386,37 @@ def test_max_spend_above_phase_cap_refused(tmp_path, pricing):
     with pytest.raises(SystemExit):
         main(args, bedrock=FakeBedrock([]), out_root=tmp_path / "root")
     assert not out.exists()
+
+
+def test_valueerror_from_client_is_internal_error_and_run_continues(tmp_path, pricing):
+    class Boom(FakeBedrock):
+        def converse(self, **kw):
+            if not self.calls:
+                self.calls.append(kw)
+                raise ValueError("Exceeds the limit (4300 digits)")
+            return super().converse(**kw)
+    inc_dir, out = write_incidents(tmp_path, n=2)
+    fake = Boom([final_turn(report_json((), iid="i2", verdict="human"), usage=(40, 2))])
+    assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
+    reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
+    assert reports[0]["failure"] == "internal_error:ValueError"
+    assert reports[1]["verdict"] == "human"
+    assert json.loads((out / "usage.json").read_text())["input_tokens"] == 40
+
+
+def test_malformed_usage_value_is_internal_error():
+    bad = final_turn(report_json(()))
+    bad["usage"] = {"inputTokens": "lots"}
+    _, (report, _, _) = run([bad])
+    assert report["failure"] == "internal_error:ValueError"
+
+
+def test_missing_guardrail_fails_fast_before_any_call(tmp_path, pricing):
+    with pytest.raises(ValueError):
+        run([final_turn(report_json(()))], config="full", guardrail=None)
+    inc_dir, out = write_incidents(tmp_path)
+    fake = FakeBedrock([])
+    with pytest.raises(SystemExit):
+        main(base_args(inc_dir, out)[:4] + ["--config", "full"] + base_args(inc_dir, out)[6:],
+             bedrock=fake, out_root=tmp_path / "root")
+    assert fake.calls == [] and not out.exists()

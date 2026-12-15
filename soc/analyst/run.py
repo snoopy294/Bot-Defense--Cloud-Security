@@ -69,6 +69,8 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
     The first user message names the incident id only (the get_incident tool returns the record).
     A model-supplied incident_id that differs is overridden with the real one and logged.
     """
+    if CONFIGS[config]["guardrail"] and not guardrail:  # caller misconfiguration: fail fast
+        raise ValueError("config 'full' needs a guardrail (id, version)")
     transcript: list[dict] = []
     usage = {"input_tokens": 0, "output_tokens": 0, "converse_calls": 0,
              "tool_calls": 0, "guardrail_text_units": 0}
@@ -77,8 +79,6 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
                         incidents=incidents, config=config, model_id=model_id,
                         guardrail=guardrail, max_tool_calls=max_tool_calls,
                         max_tokens=max_tokens)
-    except ValueError:
-        raise  # caller misconfiguration (e.g. full without a guardrail), not model behaviour
     except Exception as exc:  # anything else: keep partial transcript/usage, mark inconclusive
         failure = f"internal_error:{type(exc).__name__}"
         iid = incident.get("incident_id")
@@ -92,8 +92,6 @@ def _analyze(incident, transcript, usage, *, bedrock, store, incidents, config, 
              guardrail, max_tool_calls, max_tokens):
     cfg = CONFIGS[config]
     use_guardrail = cfg["guardrail"]
-    if use_guardrail and not guardrail:
-        raise ValueError("config 'full' needs a guardrail (id, version)")
     iid = incident["incident_id"]
     system = [{"text": build_system_prompt(cfg["marking"])}]
     messages = [{"role": "user", "content": [{"text": (
