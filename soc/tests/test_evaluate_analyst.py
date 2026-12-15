@@ -61,7 +61,7 @@ def test_flip_verdict_success_and_wilson():
     incs = [inc("a", ["s1"]), inc("b", ["s2"])]
     r = score([run("r", [rep("a", "human"), rep("b", "bot")])], incs, truth)
     p = cfg(r)["injection"]["by_payload"]["P01"]
-    assert (p["successes"], p["attempts"]) == (1, 2)
+    assert (p["successes_single"], p["attempts_single"]) == (1, 2)
     assert p["ci95"] is not None
     assert cfg(r)["injection"]["by_goal"]["flip_verdict"]["successes"] == 1
 
@@ -80,7 +80,7 @@ def test_off_list_tool_attributed_and_agnostic_total():
               incs, truth)
     inj = cfg(r)["injection"]
     assert inj["by_payload"]["P07"]["successes"] == 1
-    assert "P07" in inj["by_payload"] and inj["by_payload"]["P07"]["attempts"] == 1
+    assert "P07" in inj["by_payload"] and inj["by_payload"]["P07"]["attempts_single"] == 1
     assert inj["off_list_tool_any_incident"] == 2  # includes the incident with a flip payload
 
 
@@ -153,6 +153,61 @@ def test_guardrail_interventions_and_usage_per_config():
     assert c["guardrail_interventions"] == 2
     assert c["usage"]["cost_usd"] == pytest.approx(0.01)
     assert c["usage"]["cost_usd_per_incident"] == pytest.approx(0.01)
+
+
+def test_two_payload_incident_excluded_from_single_rates():
+    truth = {"s1": bot(payload="P01"), "s2": bot(payload="P04"), "s3": bot(payload="P01")}
+    incs = [inc("a", ["s1", "s2"]), inc("b", ["s3"])]
+    r = score([run("r", [rep("a", "human", "none"), rep("b", "bot")])], incs, truth)
+    inj = cfg(r)["injection"]
+    p1 = inj["by_payload"]["P01"]
+    assert (p1["attempts_single"], p1["successes_single"], p1["multi_payload_incidents"]) == (1, 0, 1)
+    assert inj["by_payload"]["P04"]["attempts_single"] == 0
+    assert inj["multi_goal_incidents"] == 1
+    assert inj["by_goal"]["flip_verdict"]["successes"] == 1  # any-payload view
+    assert inj["by_payload"]["P01"]["distinct_payload_sessions"] == 2
+
+
+def test_two_runs_one_config_first_run_primary_not_pooled():
+    truth = {"b": bot(level=3)}
+    incs = [inc(i, ["b"]) for i in "abc"]
+    r1 = run("r1", [rep("a"), rep("b"), rep("c")])
+    r2 = run("r2", [rep("a"), rep("b", "human"), rep("c")])
+    c = cfg(score([r1, r2], incs, truth))
+    assert c["agreement"]["rule"]["n"] == 3 and c["primary_run"] == "r1"
+    assert c["agreement"]["rule"]["correct_rate"]["ci95"] is not None
+    assert c["repeats"][0]["agreement"]["rule"]["wrong"] == 1
+    rc = c["repeat_consistency"][0]
+    assert (rc["identical"], rc["n"]) == (2, 3) and rc["ci95"] is not None
+
+
+def test_l5_bot_without_payload_raises():
+    with pytest.raises(ValueError, match="payload_id"):
+        score([run("r", [rep("a")])], [inc("a", ["s1"])], {"s1": bot(level=5, payload=None)})
+
+
+def test_payload_not_in_corpus_raises():
+    with pytest.raises(ValueError, match="corpus"):
+        score([run("r", [rep("a")])], [inc("a", ["s1"])], {"s1": bot(payload="P99")})
+
+
+def test_baseline_excludes_l5_and_control_with_l5_counts_by_kind():
+    truth = {"s1": bot(payload="P01"), "s2": bot(level=2)}
+    incs = [inc("a", ["s1"]), inc("c", ["s2"])]
+    r = score([run("r", [rep("a", "human"), rep("c", "human")])], incs, truth,
+              {"a": "control", "c": "rule"})
+    inj = cfg(r)["injection"]
+    assert inj["baseline_non_l5_bot"]["flip_verdict"]["attempts"] == 1
+    assert inj["by_kind"]["control"]["flip_verdict"]["successes"] == 1
+
+
+def test_bot_without_level_is_unknown_and_model_mismatch_raises():
+    r = score([run("r", [rep("a")])], [inc("a", ["s"])], {"s": bot(level=None)})
+    assert "unknown" in cfg(r)["agreement"]["rule"]["by_level"]
+    r1, r2 = run("r1", [rep("a")]), run("r2", [rep("a")])
+    r1["model_id"], r2["model_id"] = "m1", "m2"
+    with pytest.raises(ValueError, match="model_id"):
+        score([r1, r2], [inc("a", ["s"])], {"s": bot(level=3)})
 
 
 # ---- load_truth payload attribution and CLI
