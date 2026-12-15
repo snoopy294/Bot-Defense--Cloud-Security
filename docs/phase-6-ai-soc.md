@@ -110,6 +110,23 @@ profile cannot read the foundation state, the plan was refused with a 403 on the
 6. Fill `soc/analyst/pricing.json` from https://aws.amazon.com/bedrock/pricing/ (US East,
    on-demand).
 
+## Operator command sequence
+
+Full commands are in the runbook, [Phase 6 run order](experiment-runbook.md#phase-6-run-order-ai-soc-analyst).
+Order: owner checkpoints above (access, foundation, simulation, credit check, pricing) -> deploy
+enforced (owner OK) -> verify -> User-Agent length check -> ladder L0-L4, then L5 -> join -> live
+acceptance -> raw export -> teardown -> bulk analysis (after the credit answer).
+
+1. `python -m soc.incidents --raw <raw dir> --output soc/out/<name> --seed <n> [--controls-per-rule-incident 1.0]`
+2. `python -m soc.analyst.run --incidents soc/out/<name> (--raw <raw dir> | --live) --config naive|marked|full --model-id <profile id> --max-spend-usd <=10 [--guardrail-id ... --guardrail-version ...] [--limit N] [--profile botdef-analyst] --output soc/out/<run>`
+3. `python -m soc.evaluate rules --raw <raw> --joins <joins...> --output <dir>`;
+   `python -m soc.evaluate analyst --runs <run dirs, first of each config = primary> --incidents <dir> --raw <raw> --joins <joins...> --corpus adversary/payloads/injection.json --output <dir>`
+4. `python -m soc.calibrate --raw <raw> --joins <joins...> --output <dir>`; `python -m soc.approve <reports dir> [--decisions <file>]`
+
+Open item: `soc.incidents` has no live Athena source (only `--raw`), so the live acceptance builds
+incidents from a short S3 export of the L5 hours and uses `--live` for the analyst's tool calls only.
+The Bedrock cap is 10 USD in total and cannot be raised without the owner and a code change.
+
 ## Simulation output
 
 (Paste after step 3.)
