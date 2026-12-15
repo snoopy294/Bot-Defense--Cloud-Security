@@ -1,0 +1,8 @@
+{
+  "_note": "filled in Task 9 from the Bedrock pricing page. Null prices make the analyst CLI refuse to run.",
+  "models": {
+    "PLACEHOLDER_MODEL_ID_FILLED_IN_TASK_9": {"input_per_1k": null, "output_per_1k": null}
+  },
+  "guardrail_per_text_unit": null,
+  "_guardrail_note": "USD per ApplyGuardrail text unit (1 unit = up to 1000 characters); needed only for config full. Filled in Task 9."
+}
