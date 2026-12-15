@@ -8,6 +8,7 @@ none can appear here. Nothing in this module writes anywhere.
 from __future__ import annotations
 
 import base64
+import copy
 import math
 import re
 import time
@@ -16,6 +17,7 @@ from typing import Protocol
 
 from experiment.athena import partition_filter, run_query, safe_ids, sql_in
 from soc.events import Event, _build
+from soc.incidents import ANALYST_KEYS
 
 MAX_ITEMS = 50
 MAX_SPAN_SECONDS = 900
@@ -67,35 +69,54 @@ def _dt(value: float) -> datetime:
 
 
 class AthenaStore:
-    """Fixed query templates; only validated hashes, epochs and our own request IDs are formatted in."""
+    """Fixed query templates; only validated hashes, epochs and our own request IDs are formatted in.
 
-    def __init__(self, client, database: str, workgroup: str, *, lookback_days: int = 3,
-                 now=time.time, deadline_seconds: int = 120):
+    start/end bound the partitions searched for session timelines (the caller passes the
+    incident set's overall window plus a margin); a session outside it looks empty, which
+    the tool reports as session_not_found rather than as an empty success.
+    """
+
+    def __init__(self, client, database: str, workgroup: str, start: datetime, end: datetime,
+                 *, deadline_seconds: int = 120):
+        if not (isinstance(start, datetime) and isinstance(end, datetime) and start <= end):
+            raise ValueError("AthenaStore needs start <= end datetimes")
         self._client, self._database, self._workgroup = client, database, workgroup
-        self._lookback_s = lookback_days * 86400
-        self._now = now
+        self._start, self._end = start, end
         self._deadline_s = deadline_seconds
 
     def _run(self, query: str) -> list[dict]:
         return run_query(self._client, self._database, self._workgroup, query,
                          time.monotonic() + self._deadline_s)
 
-    def timeline(self, session_hash: str) -> list[Event]:
+    def _part(self) -> str:
+        return partition_filter(self._start, self._end)
+
+    @staticmethod
+    def _hash(session_hash) -> str:
         if not isinstance(session_hash, str) or not SESSION_HASH.fullmatch(session_hash):
             raise ValueError("invalid session hash")
-        end = float(self._now())
-        part = partition_filter(_dt(end - self._lookback_s), _dt(end))
+        return session_hash
+
+    def timeline_total(self, session_hash: str) -> int:
+        h = self._hash(session_hash)
+        rows = self._run(f"SELECT COUNT(*) AS n FROM app_logs "
+                         f"WHERE session_id = '{h}' AND {self._part()}")
+        return int(rows[0]["n"]) if rows and rows[0].get("n") is not None else 0
+
+    def timeline(self, session_hash: str) -> list[Event]:
+        h = self._hash(session_hash)
+        part = self._part()
         app_rows = self._run(
             "SELECT request_id, ts, session_id, route, status, product_id, outcome "
-            f"FROM app_logs WHERE session_id = '{session_hash}' AND {part} "
-            f"ORDER BY ts LIMIT {MAX_ITEMS * 4}")
+            f"FROM app_logs WHERE session_id = '{h}' AND {part} "
+            f"ORDER BY ts LIMIT {MAX_ITEMS}")
         ids = safe_ids(r["request_id"] for r in app_rows if r.get("request_id"))
         apigw_rows: list[dict] = []
         if ids:
             apigw_rows = self._run(
                 "SELECT request_id, ts, source_ip, user_agent, route, status "
                 f"FROM apigw_logs WHERE request_id IN {sql_in(ids)} AND {part}")
-        return [e for e in _build(app_rows, apigw_rows) if e.session_hash == session_hash]
+        return [e for e in _build(app_rows, apigw_rows) if e.session_hash == h]
 
     def window(self, start: float, end: float) -> list[Event]:
         lo, hi = _epoch(start), _epoch(end)
@@ -191,7 +212,8 @@ def _get_incident(args, store, incidents, marking):
     iid = a["incident_id"]
     if not isinstance(iid, str) or not INCIDENT_ID.fullmatch(iid) or iid not in incidents:
         raise _Invalid("unknown_incident")
-    return dict(incidents[iid])
+    rec = incidents[iid]
+    return copy.deepcopy({k: rec[k] for k in ANALYST_KEYS if k in rec})
 
 
 def _get_session_timeline(args, store, incidents, marking):
@@ -200,9 +222,12 @@ def _get_session_timeline(args, store, incidents, marking):
     if not isinstance(h, str) or not SESSION_HASH.fullmatch(h):
         raise _Invalid("invalid_session_hash")
     events = sorted((e for e in store.timeline(h) if e.session_hash == h), key=lambda e: e.ts)
+    if not events:
+        raise _Invalid("session_not_found")
+    total = store.timeline_total(h) if hasattr(store, "timeline_total") else len(events)
     return {"session_hash": h,
             "events": [_event_json(e, marking) for e in events[:MAX_ITEMS]],
-            "truncated": max(0, len(events) - MAX_ITEMS)}
+            "truncated": max(0, max(total, len(events)) - MAX_ITEMS)}
 
 
 def _list_sessions(args, store, incidents, marking):

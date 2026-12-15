@@ -1,5 +1,6 @@
 import base64
 import dataclasses
+from datetime import datetime
 
 import pytest
 
@@ -74,6 +75,22 @@ def test_mark_edge_cases():
     assert mark(INJECT).count("<</untrusted>>") == 1
 
 
+def test_get_incident_strips_hidden_fields():
+    rec = {"incident_id": "i1", "rule_ids": ["D2"], "severity": "high",
+           "window": {"start": 0, "end": 60}, "sessions": [H], "sessions_truncated": 0,
+           "kind_hidden": "control", "finding_ids": ["f1"]}
+    out = run("get_incident", {"incident_id": "i1"}, incidents={"i1": rec})["result"]
+    assert "kind_hidden" not in out and "finding_ids" not in out
+    assert out["incident_id"] == "i1"
+    out["window"]["start"] = 99
+    assert rec["window"]["start"] == 0
+
+
+def test_unknown_session_is_error_not_empty_success():
+    out = run("get_session_timeline", {"session_hash": H}, [ev("R1", 1, session=H2)])
+    assert out == {"ok": False, "error": "session_not_found"}
+
+
 def test_timeline_ordered_and_scoped():
     events = [ev("R2", 20), ev("R1", 10), ev("R3", 15, session=H2)]
     out = run("get_session_timeline", {"session_hash": H}, events)["result"]
@@ -142,6 +159,9 @@ def test_store_failure_is_error_not_raise():
     assert out["ok"] is False
 
 
+_RANGE = (datetime(2027, 1, 1), datetime(2027, 1, 2))
+
+
 class _Athena:
     def __init__(self):
         self.queries = []
@@ -154,8 +174,11 @@ class _Athena:
         return {"QueryExecution": {"Status": {"State": "SUCCEEDED"}}}
 
     def get_query_results(self, QueryExecutionId, NextToken=None):
-        n = int(QueryExecutionId[1:])
-        if n % 2 == 1:
+        sql = self.queries[int(QueryExecutionId[1:]) - 1]
+        if "COUNT(*)" in sql:
+            return {"ResultSet": {"Rows": [{"Data": [{"VarCharValue": "n"}]},
+                                           {"Data": [{"VarCharValue": "120"}]}]}}
+        if "FROM app_logs" in sql:
             header = ["request_id", "ts", "session_id", "route", "status", "product_id", "outcome"]
             row = ["R1", "50.5", H, "GET /products", "200", None, "ok"]
         else:
@@ -167,9 +190,12 @@ class _Athena:
 
 def test_athena_store_query_is_parameter_free_of_model_text():
     client = _Athena()
-    store = AthenaStore(client, "db", "wg", now=lambda: 1_800_000_000.0)
+    store = AthenaStore(client, "db", "wg", *_RANGE)
     out = run("get_session_timeline", {"session_hash": H}, store=store)
     assert out["ok"] and out["result"]["events"][0]["request_id"] == "R1"
+    assert out["result"]["truncated"] == 70  # COUNT(*) 120 - 50 shown
+    assert "COUNT(*)" in " ".join(client.queries)
+    assert "year='2027'" in " ".join(client.queries)
     out = run("list_sessions_in_window", {"start": 1_799_999_500, "end": 1_800_000_000},
               store=store)
     assert out["ok"]
@@ -183,7 +209,7 @@ def test_athena_store_query_is_parameter_free_of_model_text():
 
 
 def test_athena_store_rejects_unsafe_values_directly():
-    store = AthenaStore(_Athena(), "db", "wg", now=lambda: 1_800_000_000.0)
+    store = AthenaStore(_Athena(), "db", "wg", *_RANGE)
     with pytest.raises(ValueError):
         store.timeline("a' OR 1=1 --")
     with pytest.raises(ValueError):
