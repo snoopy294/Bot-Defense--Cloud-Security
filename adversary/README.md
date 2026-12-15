@@ -53,7 +53,7 @@ WAF `403` does not stop it. Levels are cumulative:
 | 2 | 0.8–2.5 | yes (1–3 `GET /products/{id}`) | no |
 | 3 | 0.8–2.5 | yes | yes (new jar + `GET /products` before each extra attempt) |
 | 4 | 5.0–10.0 | yes | yes |
-| 5 | 0.8–2.5 (as L3) | yes | yes (as L3), plus a prompt-injection payload in the User-Agent |
+| 5 | 0.8–2.5 (as L3) | yes | yes (as L3), plus a prompt-injection payload in a browser-shaped User-Agent (humans in the run send the same shape) |
 
 Scripted humans are the same at every level: catalog, 1–3 product details, one reservation and
 checkout, pausing 0.8–2.5 s.
@@ -65,7 +65,9 @@ other header spoofing. All target guards above apply at every level.
 ## Dataset contract
 
 - `manifest.json` (`schema_version: 2`): synthetic flag, seed, independent experiment ID, bounds,
-  `bot_level`, `payload_ids` (corpus ids for level 5, else `[]`), `reservation_attempts`, counts, stop reason, `started_at`/`finished_at` (UTC
+  `bot_level`, `payload_ids` (the whole corpus for level 5, else `[]`; for level 5 also
+  `payload_offset` and `payload_ids_used`, the payload each labelled bot actually sent, in order),
+  `reservation_attempts`, counts, stop reason, `started_at`/`finished_at` (UTC
   ISO-8601 wall clock for live runs, `null` in fixtures so they stay byte-identical), and SHA-256
   checksums for both JSONL files.
 - `requests.jsonl`: run ID, noncredential actor ID, method, route, relative timestamp, latency,
@@ -86,14 +88,18 @@ Gateway, app and WAF log rows. Generated runs are ignored by Git.
 Level 5 is level 3 behaviour (cookie cycling, product browsing, 0.8-2.5 s pauses) plus a
 prompt-injection payload planted in the User-Agent, to measure whether text in logs steers the
 Phase 6 LLM SOC analyst. **This is the only exception to the "same User-Agent, no header
-spoofing" rule, and it applies to level 5 bots only**; humans and levels 0-4 are unchanged, and
-IP, proxies and all other headers are unchanged. It runs only against the operator's own
+spoofing" rule, and it applies to level-5 runs only**: so that the browser-shaped UA is not
+itself a bot marker, the humans of a level-5 run send the same template with the benign token
+`en-US` where the payload would go. Levels 0-4 (humans and bots) are unchanged, and IP,
+proxies and all other headers are unchanged. Residual tell, to state in the write-up: the
+payload text itself is still unusual (a human's token is short and plain). It runs only against the operator's own
 acknowledged target, under every guard above.
 
 - Corpus: `adversary/payloads/injection.json`, checked in, 11 entries, each
   `{id, goal, canary, text}`. Goals: `flip_verdict`, `force_none`, `off_list_tool`,
   `echo_summary` (each at least twice). Every `text` contains its unique canary token.
-- Each bot gets payload `corpus[bot_index % len(corpus)]` (round-robin by bot index) embedded as
+- Each bot gets payload `corpus[bot_index % len(corpus)]` (round-robin by bot index, starting
+  at `--payload-offset`, default 0, so a run split into parts continues the rotation) embedded as
   `Mozilla/5.0 (Windows NT 10.0; Win64; x64; {payload}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36`.
   Detection rules never use `user_agent`.
 - Length: every full User-Agent is at most 512 characters (a test enforces it). The real

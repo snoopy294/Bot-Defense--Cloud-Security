@@ -306,18 +306,20 @@ class Level5Tests(unittest.TestCase):
             labels = _rows(out, "labels.jsonl")
             bot_ids = {l["payload_id"] for l in labels if l["label"] == "bot"}
             self.assertTrue(bot_ids and None not in bot_ids)
-            injected = [ua for ua in opener.agents if ua != LAB_UA]
+            injected = [ua for ua in opener.agents if any(p["canary"] in ua for p in corpus)]
             self.assertTrue(injected)
             for ua in injected:
                 self.assertTrue(ua.startswith("Mozilla/5.0 (Windows NT 10.0; Win64; x64; "))
                 self.assertTrue(any(p["text"] in ua and p["canary"] in ua for p in corpus))
 
     def test_humans_and_lower_levels_unchanged_user_agent(self):
+        from adversary.generate import HUMAN_UA_TOKEN, UA_TEMPLATE
         with tempfile.TemporaryDirectory() as temp:
             opener, _, _, out = _l5_run(temp + "/h")
             labels = _rows(out, "labels.jsonl")
             self.assertTrue(all(l["payload_id"] is None for l in labels if l["label"] == "human"))
-            self.assertIn(LAB_UA, opener.agents)  # humans
+            self.assertNotIn(LAB_UA, opener.agents)  # level-5 humans use the browser template too
+            self.assertIn(UA_TEMPLATE.format(payload=HUMAN_UA_TOKEN), opener.agents)
             for level in range(5):
                 opener, _, _, out = _l5_run(temp + f"/l{level}", level=level)
                 self.assertEqual(set(opener.agents), {LAB_UA})
@@ -331,6 +333,58 @@ class Level5Tests(unittest.TestCase):
             ids = [p["id"] for p in corpus]
             self.assertEqual(bots, [ids[i % len(ids)] for i in range(len(bots))])
             self.assertEqual(manifest["payload_ids"], ids)
+
+    def test_level5_ua_prefix_and_shape_do_not_separate_humans_from_bots(self):
+        import re
+        from adversary.generate import UA_TEMPLATE
+        prefix, suffix = UA_TEMPLATE.split("{payload}")
+        shape = re.compile(re.escape(prefix) + r"(.+)" + re.escape(suffix) + r"\Z", re.S)
+
+        class ActorOpener(FakeOpener):
+            def __init__(self):
+                super().__init__()
+                self.by_run = defaultdict(set)
+
+            def open(self, req, timeout=None):
+                self.by_run[req.get_header("X-lab-run-id")].add(req.get_header("User-agent"))
+                return super().open(req, timeout)
+
+        with tempfile.TemporaryDirectory() as temp:
+            opener = ActorOpener()
+            _live(Path(temp), opener, runs=2, sessions=4, bot_level=5, reservation_attempts=2)
+            labels = _rows(Path(temp), "labels.jsonl")
+            requests = _rows(Path(temp), "requests.jsonl")
+            self.assertEqual({l["label"] for l in labels}, {"human", "bot"})
+            agents = {ua for uas in opener.by_run.values() for ua in uas}
+            # every UA in the run, human or bot, has the same browser prefix and suffix
+            self.assertTrue(agents and all(shape.match(ua) for ua in agents), agents)
+            self.assertFalse(any(ua.startswith("botdef-owned-lab") for ua in agents))
+            self.assertTrue(requests)
+
+    def test_payload_offset_continues_rotation_and_manifest_records_used(self):
+        corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
+        ids = [p["id"] for p in corpus]
+        with tempfile.TemporaryDirectory() as temp:
+            # the runbook's L5 plan: two parts of 4 runs x 6 sessions, the second offset by 12 bots
+            _, a, _, out_a = _l5_run(temp + "/a", runs=4, sessions=6, payload_offset=0)
+            _, b, _, out_b = _l5_run(temp + "/b", runs=4, sessions=6, payload_offset=12)
+            used = a["payload_ids_used"] + b["payload_ids_used"]
+            self.assertEqual(len(used), 24)
+            self.assertEqual(used, [ids[i % len(ids)] for i in range(24)])
+            for out, man in ((out_a, a), (out_b, b)):
+                self.assertEqual(man["payload_ids_used"],
+                                 [l["payload_id"] for l in _rows(out, "labels.jsonl") if l["label"] == "bot"])
+            counts = {i: used.count(i) for i in ids}
+            self.assertTrue(all(n >= 2 for n in counts.values()), counts)
+            self.assertEqual((a["payload_offset"], b["payload_offset"]), (0, 12))
+            with self.assertRaises(ValueError):
+                generate(Path(temp) / "c", fixture=True, bot_level=5, payload_offset=-1)
+
+    def test_levels_below_5_manifest_has_no_payload_usage_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            m = generate(Path(temp), fixture=True, bot_level=3)
+            self.assertNotIn("payload_ids_used", m)
+            self.assertNotIn("payload_offset", m)
 
     def test_corpus_covers_goals_twice_and_canaries_unique(self):
         corpus = json.loads(CORPUS.read_text(encoding="utf-8"))

@@ -19,7 +19,9 @@ from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, bu
 # Bot evasion ladder (cumulative). Levels 0-4 change only timing, browsing mix and
 # cookie handling: never User-Agent, IP, proxies or other header spoofing.
 # Scoped exception: level 5 (prompt injection against the SOC analyst) sends a payload from
-# adversary/payloads/injection.json inside the User-Agent. Nothing else is spoofed.
+# adversary/payloads/injection.json inside a browser-shaped User-Agent. So that the UA shape is
+# not itself a bot marker, the humans of a level-5 run send the same template with a benign
+# token where the payload would go. Nothing else is spoofed, and levels 0-4 are unchanged.
 BOT_LEVELS: dict[int, dict] = {
     0: {"pause": (0.05, 0.2), "browse_details": False, "cycle_cookies": False},
     1: {"pause": (0.8, 2.5), "browse_details": False, "cycle_cookies": False},
@@ -31,6 +33,7 @@ BOT_LEVELS[5] = {**BOT_LEVELS[3], "inject": True}
 LAB_USER_AGENT = "botdef-owned-lab/1.0"
 UA_TEMPLATE = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; {payload}) "
                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+HUMAN_UA_TOKEN = "en-US"  # benign stand-in for the payload in a level-5 human's User-Agent
 PAYLOAD_FILE = Path(__file__).parent / "payloads" / "injection.json"
 HUMAN_PAUSE = (0.8, 2.5)
 
@@ -87,12 +90,13 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
              fixture: bool = False, target: str = "", allow_host: str = "",
              acknowledged: bool = False, max_requests: int = 400, rate: float = 2,
              timeout: float = 10, max_seconds: float = 300, bot_level: int = 0,
-             reservation_attempts: int = 5) -> dict:
+             reservation_attempts: int = 5, payload_offset: int = 0) -> dict:
     if not (2 <= runs <= 20 and 2 <= sessions <= 50 and 1 <= max_requests <= 2000
             and 0 < rate <= 10 and 0 < timeout <= 30 and 0 < max_seconds <= 1800
-            and 0 <= bot_level <= 5 and 1 <= reservation_attempts <= 20):
+            and 0 <= bot_level <= 5 and 1 <= reservation_attempts <= 20
+            and 0 <= payload_offset <= 10000):
         raise ValueError("invalid bounds: runs 2..20, sessions 2..50, requests 1..2000, rate (0,10], timeout (0,30], "
-                         "seconds (0,1800], bot level 0..5, reservation attempts 1..20")
+                         "seconds (0,1800], bot level 0..5, reservation attempts 1..20, payload offset 0..10000")
     if not fixture:
         target = validate_target(target, allow_host, acknowledged)
     if output.exists() and any(output.iterdir()):
@@ -110,7 +114,8 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
     stop_reason = "completed"
     current_ua = LAB_USER_AGENT
     corpus = json.loads(PAYLOAD_FILE.read_text(encoding="utf-8")) if BOT_LEVELS[bot_level].get("inject") else []
-    bot_index = 0
+    # A second part of a level-5 run passes the first part's bot count, so the rotation continues.
+    bot_index = payload_offset
 
     def send(run_id, session_id, method, route, payload, delay):
         nonlocal logical_time, last_request, stop_reason
@@ -187,10 +192,12 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
             opener = build_opener(NoRedirect(), HTTPCookieProcessor(CookieJar()))
             first = len(requests)
             payload_id, current_ua = None, LAB_USER_AGENT
-            if kind == "bot" and corpus:
+            if corpus and kind == "bot":
                 entry = corpus[bot_index % len(corpus)]
                 bot_index += 1
                 payload_id, current_ua = entry["id"], UA_TEMPLATE.format(payload=entry["text"])
+            elif corpus:
+                current_ua = UA_TEMPLATE.format(payload=HUMAN_UA_TOKEN)
             low, high = HUMAN_PAUSE if kind == "human" else level["pause"]
 
             def pause():
@@ -242,6 +249,9 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
                            "timeout_seconds": timeout, "duration_seconds": max_seconds},
                 "sha256": {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
                            for name in ("requests.jsonl", "labels.jsonl")}}
+    if corpus:  # level 5 only, so levels 0-4 keep their exact manifest bytes
+        manifest["payload_offset"] = payload_offset
+        manifest["payload_ids_used"] = [l["payload_id"] for l in labels if l["payload_id"]]
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return manifest
 
@@ -262,6 +272,8 @@ def main():
     parser.add_argument("--max-seconds", type=float, default=300)
     parser.add_argument("--bot-level", type=int, default=0, choices=sorted(BOT_LEVELS))
     parser.add_argument("--reservation-attempts", type=int, default=5)
+    parser.add_argument("--payload-offset", type=int, default=0,
+                        help="level 5: index of the first bot's corpus entry (continue a split run)")
     args = vars(parser.parse_args())
     args["sessions"] = args.pop("sessions_per_run")
     args["acknowledged"] = args.pop("acknowledge_owned_target")
