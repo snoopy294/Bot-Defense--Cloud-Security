@@ -64,7 +64,7 @@ def test_load_truth_maps_sessions_and_skips_null(tmp_path):
         {"server_session": "a" * 64, "label": "bot", "level": 3},
         {"server_session": "a" * 64, "label": "bot", "level": 3},
         {"server_session": None, "label": "human", "level": None}])
-    assert evaluate.load_truth([d]) == {"a" * 64: {"label": "bot", "level": 3}}
+    assert evaluate.load_truth([d]) == {"a" * 64: {"label": "bot", "level": 3, "payload_id": None}}
 
 
 def test_conflicting_truth_raises(tmp_path):
