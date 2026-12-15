@@ -28,16 +28,16 @@ Foundation pieces for the analyst CLI (`soc/analyst`). Code: `infra/envs/foundat
 | Bedrock | InvokeModel | `arn:aws:bedrock:us-*::foundation-model/<model_id>`, only when `bedrock:InferenceProfileArn` matches a listed profile | the US profile routes to several US regions; the destination list could not be read, so any US region is allowed, but the model is unreachable except through the profile |
 | Bedrock | ApplyGuardrail | the analyst guardrail ARN | scan tool results |
 
-### Explicit deny (`DenyAnalystWrites`)
+### Explicit deny
 
-`wafv2:*`, `iam:*`, `lambda:*`, `dynamodb:*`, `s3:Delete*`, plus the bedrock verb families
-`Create*`, `Delete*`, `Update*`, `Put*`, `Tag*`, `Untag*`, `Start*`, `Stop*`, `Get*`, `List*` and
-`InvokeModelWithResponseStream`, `InvokeAgent`, `InvokeFlow`.
-
-Deviation from the brief: it asked for a `NotAction` deny on bedrock. A `NotAction` deny on
-`bedrock:*` is not expressible; `NotAction` in a Deny matches every action of every service
-outside the list, which would also deny Athena and S3. The explicit family list gives the same
-effect (the allow list already leaves everything else implicitly denied).
+- `DenyAnalystWrites`: `wafv2:*`, `iam:*`, `lambda:*`, `dynamodb:*`, `s3:Delete*` on `*`.
+- `DenyAllButAnalystAllowList`: a `NotAction` deny on `*` whose action list is exactly the allow
+  list (both come from one `local.analyst_actions`, so they cannot drift). Every action outside
+  the list is denied in every service, which closes bedrock verbs the allow list never names
+  (Retrieve, Rerank, InvokeInlineAgent, InvokeModelWithResponseStream, CountTokens, bedrock-agentcore, ...)
+  including ones AWS adds later. It does not block Athena or S3, because those actions are in the list.
+- The boundary's `DenyFoundationRoleChanges` also covers `botdef-analyst`: it matches `botdef-*`, so
+  without that the CI deploy role and the operator could otherwise rewrite its policy or trust.
 
 ## Guardrail
 
@@ -72,9 +72,29 @@ profile cannot read the foundation state, the plan was refused with a 403 on the
    `./scripts/dev.ps1 -Root foundation -Action plan -Profile <admin profile>`, review (expect add:
    role, role policy, guardrail, guardrail version; in place: boundary, operator role policy),
    then `-Action apply`.
-3. **IAM simulation**, then paste the output here:
-   `aws iam simulate-principal-policy --policy-source-arn <analyst_role_arn> --action-names wafv2:UpdateWebACL athena:StartQueryExecution`
-   Expected: `explicitDeny` for the first, `allowed` for the second.
+3. **IAM simulation**, then paste the output under "Simulation output". PowerShell (set `$A`
+   to the account id and `$R` to `analyst_role_arn`):
+   ```powershell
+   $A = "<acct>"; $R = "<analyst_role_arn>"
+   $wg = "arn:aws:athena:us-east-1:$A`:workgroup/botdef-analytics-dev"
+   $bk = "arn:aws:s3:::botdef-logs-dev-$A"
+   $pr = "arn:aws:bedrock:us-east-1:$A`:inference-profile/us.anthropic.claude-sonnet-5-5"
+   $fm = "arn:aws:bedrock:us-east-2::foundation-model/anthropic.claude-sonnet-5-5"
+   $sim = { param($act, $res, $ctx) $a = @("iam","simulate-principal-policy","--policy-source-arn",$R,"--action-names",$act,"--resource-arns",$res,"--query","EvaluationResults[0].EvalDecision","--output","text"); if ($ctx) { $a += @("--context-entries",$ctx) }; "$act -> " + (aws @a) }
+   & $sim wafv2:UpdateWebACL "*"                    # explicitDeny
+   & $sim athena:StartQueryExecution $wg            # allowed
+   & $sim s3:DeleteObject "$bk/apigw/x"             # explicitDeny
+   & $sim s3:PutObject "$bk/apigw/x"                # implicitDeny (writes only under athena-results/)
+   & $sim s3:PutObject "$bk/athena-results/x"       # allowed
+   & $sim bedrock:InvokeModel $pr                   # allowed
+   & $sim bedrock:InvokeModel $fm                   # implicitDeny (no inference-profile context)
+   & $sim bedrock:InvokeModel $fm "ContextKeyName=bedrock:InferenceProfileArn,ContextKeyValues=$pr,ContextKeyType=string"  # allowed
+   & $sim bedrock:Retrieve "*"                      # explicitDeny
+   ```
+   bash equivalent for one check:
+   `aws iam simulate-principal-policy --policy-source-arn <analyst_role_arn> --action-names athena:StartQueryExecution --resource-arns arn:aws:athena:us-east-1:<acct>:workgroup/botdef-analytics-dev --query 'EvaluationResults[0].EvalDecision' --output text`
+   (The simulator may report the boundary as a separate decision; the effective decision is the
+   one printed.)
 4. **Tiny Converse call as the analyst role** (after step 1 is done):
    ```
    aws sts assume-role --profile botdef --role-arn <analyst_role_arn> --role-session-name credit-check

@@ -279,13 +279,13 @@ data "aws_iam_policy_document" "boundary" {
     resources = [local.boundary_policy_arn]
   }
 
-  # The foundation roles are admin-applied only: no bounded role may read,
+  # The foundation roles (including the analyst role, which matches botdef-*) are admin-applied only: no bounded role may read,
   # pass, change or delete them.
   statement {
     sid       = "DenyFoundationRoleChanges"
     effect    = "Deny"
     actions   = ["iam:*"]
-    resources = [local.deploy_role_arn, local.operator_role_arn, local.plan_role_arn]
+    resources = [local.deploy_role_arn, local.operator_role_arn, local.plan_role_arn, local.analyst_role_arn]
   }
 
   statement {

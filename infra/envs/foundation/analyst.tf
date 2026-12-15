@@ -7,6 +7,18 @@
 # cross-region Bedrock calls below need no exemption.
 # ---------------------------------------------------------------------------
 locals {
+  # The single source of the analyst's allowed actions: the allow statements use the groups, and the
+  # NotAction deny below flattens all of them, so allow and deny cannot drift apart.
+  analyst_actions = {
+    athena        = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"]
+    glue_read     = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions", "glue:GetPartition"]
+    bucket        = ["s3:GetBucketLocation", "s3:ListBucket"]
+    read_logs     = ["s3:GetObject"]
+    write_results = ["s3:PutObject", "s3:AbortMultipartUpload"]
+    invoke        = ["bedrock:InvokeModel"]
+    guardrail     = ["bedrock:ApplyGuardrail"]
+  }
+
   analyst_role_name = "botdef-analyst"
   analyst_role_arn  = "arn:aws:iam::${local.account_id}:role/${local.analyst_role_name}"
 
@@ -46,10 +58,8 @@ resource "aws_bedrock_guardrail_version" "analyst" {
 data "aws_iam_policy_document" "analyst_allow" {
   statement {
     sid = "AnalystAthenaQueries"
-    actions = [
-      "athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults",
-      "athena:GetWorkGroup", # the engine validates the workgroup's result and scan settings
-    ]
+    # GetWorkGroup: the engine validates the workgroup's result and scan settings.
+    actions   = local.analyst_actions.athena
     resources = [local.analyst_workgroup_arn]
   }
 
@@ -57,7 +67,7 @@ data "aws_iam_policy_document" "analyst_allow" {
   # engine still calls it; GetPartition is the single-partition form.
   statement {
     sid     = "AnalystGlueRead"
-    actions = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions", "glue:GetPartition"]
+    actions = local.analyst_actions.glue_read
     resources = [
       "arn:aws:glue:${var.region}:${local.account_id}:catalog",
       "arn:aws:glue:${var.region}:${local.account_id}:database/botdef_logs_dev",
@@ -69,14 +79,14 @@ data "aws_iam_policy_document" "analyst_allow" {
   # (AES256), so no KMS grant is needed.
   statement {
     sid       = "AnalystLogsBucket"
-    actions   = ["s3:GetBucketLocation", "s3:ListBucket"]
+    actions   = local.analyst_actions.bucket
     resources = [local.analyst_logs_bucket]
   }
 
   # The three table locations (glue.tf / waf logging.tf). Not the *-errors prefixes.
   statement {
     sid     = "AnalystReadLogs"
-    actions = ["s3:GetObject"]
+    actions = local.analyst_actions.read_logs
     resources = [
       "${local.analyst_logs_bucket}/apigw/*",
       "${local.analyst_logs_bucket}/app/*",
@@ -88,14 +98,14 @@ data "aws_iam_policy_document" "analyst_allow" {
   # The workgroup's output_location, nothing else.
   statement {
     sid       = "AnalystWriteResults"
-    actions   = ["s3:PutObject", "s3:AbortMultipartUpload"]
+    actions   = local.analyst_actions.write_results
     resources = ["${local.analyst_logs_bucket}/athena-results/*"]
   }
 
   # Converse authorizes as bedrock:InvokeModel. Through the profile ...
   statement {
     sid       = "AnalystInvokeViaProfile"
-    actions   = ["bedrock:InvokeModel"]
+    actions   = local.analyst_actions.invoke
     resources = local.analyst_profile_arns
   }
 
@@ -103,7 +113,7 @@ data "aws_iam_policy_document" "analyst_allow" {
   # through one of those profiles, so the model cannot be called directly.
   statement {
     sid       = "AnalystInvokeModelOnlyViaProfile"
-    actions   = ["bedrock:InvokeModel"]
+    actions   = local.analyst_actions.invoke
     resources = local.analyst_model_arns
     condition {
       test     = "ArnLike"
@@ -114,7 +124,7 @@ data "aws_iam_policy_document" "analyst_allow" {
 
   statement {
     sid       = "AnalystApplyGuardrail"
-    actions   = ["bedrock:ApplyGuardrail"]
+    actions   = local.analyst_actions.guardrail
     resources = [aws_bedrock_guardrail.analyst.guardrail_arn]
   }
 }
@@ -122,19 +132,22 @@ data "aws_iam_policy_document" "analyst_allow" {
 data "aws_iam_policy_document" "analyst_permissions" {
   source_policy_documents = [data.aws_iam_policy_document.analyst_allow.json]
 
-  # Belt and braces: the allow list grants none of these, and an explicit deny survives any
-  # later widening. A NotAction deny on bedrock is not possible (it would deny every other
-  # service too), so the non-invoke bedrock verb families are listed instead.
+  # Named denies: the allow list grants none of these, and an explicit deny survives any later
+  # widening of it.
   statement {
-    sid    = "DenyAnalystWrites"
-    effect = "Deny"
-    actions = [
-      "wafv2:*", "iam:*", "lambda:*", "dynamodb:*", "s3:Delete*",
-      "bedrock:Create*", "bedrock:Delete*", "bedrock:Update*", "bedrock:Put*", "bedrock:Tag*",
-      "bedrock:Untag*", "bedrock:Start*", "bedrock:Stop*", "bedrock:Get*", "bedrock:List*",
-      "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeAgent", "bedrock:InvokeFlow",
-    ]
+    sid       = "DenyAnalystWrites"
+    effect    = "Deny"
+    actions   = ["wafv2:*", "iam:*", "lambda:*", "dynamodb:*", "s3:Delete*"]
     resources = ["*"]
+  }
+
+  # Everything the allow list does not name is denied in every service, including bedrock verbs
+  # that do not exist yet (Retrieve, Rerank, InvokeInlineAgent, bedrock-agentcore:*, ...).
+  statement {
+    sid         = "DenyAllButAnalystAllowList"
+    effect      = "Deny"
+    not_actions = flatten(values(local.analyst_actions))
+    resources   = ["*"]
   }
 }
 

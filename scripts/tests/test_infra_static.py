@@ -443,36 +443,83 @@ def test_analyst_role_has_boundary():
     assert "analyst_trust" in role
 
 
+def _analyst_actions() -> dict[str, list[str]]:
+    """The one action map (locals.analyst_actions) that feeds both the allows and the NotAction deny."""
+    text = _analyst_text()
+    block = _braced(text, text.index("analyst_actions = {"))
+    return {m.group(1): re.findall(r'"([a-z0-9-]+:[A-Za-z*]+)"', m.group(2))
+            for m in re.finditer(r"^\s*(\w+)\s*=\s*\[([^\]]*)\]", block, re.M)}
+
+
+def _stmt_actions(statement: str) -> list[str]:
+    """Actions of one statement, resolved through local.analyst_actions.<key> or a literal list."""
+    ref = re.search(r"(?:not_)?actions\s*=\s*local\.analyst_actions\.(\w+)", statement)
+    if ref:
+        return _analyst_actions()[ref.group(1)]
+    lines = re.search(r"(?:not_)?actions\s*=\s*\[([^\]]*)\]", statement, re.S)
+    return re.findall(r'"([a-z0-9-]+:[A-Za-z*]+)"', lines.group(1))
+
+
 def test_analyst_role_has_explicit_write_deny():
-    denies = "\n".join(s for s in _policy_statements(ANALYST, "analyst_permissions")
-                       if re.search(r'effect\s*=\s*"Deny"', s))
-    for action in ("wafv2:*", "iam:*", "lambda:*", "dynamodb:*", "s3:Delete*"):
-        assert f'"{action}"' in denies, action
-    # Every bedrock action other than InvokeModel/ApplyGuardrail is denied by verb family, and
-    # the deny never names the two allowed actions (a NotAction deny would hit every service).
-    assert '"bedrock:Create*"' in denies and '"bedrock:Delete*"' in denies
-    assert not re.search(r'"bedrock:(InvokeModel|ApplyGuardrail|Invoke\*|Apply\*|\*)"', denies)
-    assert "not_actions" not in denies
+    stmts = _policy_statements(ANALYST, "analyst_permissions")
+    denies = [s for s in stmts if re.search(r'effect\s*=\s*"Deny"', s)]
+    assert len(denies) == 2 and len(stmts) == 2, stmts
+    named = [s for s in denies if re.search(r"^\s*actions\s*=", s, re.M)][0]
+    assert set(_stmt_actions(named)) == {"wafv2:*", "iam:*", "lambda:*", "dynamodb:*", "s3:Delete*"}
+    # Everything the allow list does not name is denied, in every service (covers new bedrock verbs).
+    rest = [s for s in denies if re.search(r"^\s*not_actions\s*=", s, re.M)][0]
+    assert "not_actions = flatten(values(local.analyst_actions))" in rest
+    for s in denies:
+        assert re.search(r'resources\s*=\s*\["\*"\]', s) and "condition" not in s, s
 
 
 def test_analyst_allows_are_the_spec_list_only():
-    allows = "\n".join(s for s in _policy_statements(ANALYST, "analyst_allow")
-                       if not re.search(r'effect\s*=\s*"Deny"', s))
-    actions = set(re.findall(r'"((?:athena|glue|s3|bedrock|kms|sts):[A-Za-z*]+)"', allows))
-    actions.discard("bedrock:InferenceProfileArn")  # a condition key, not an action
-    assert actions == {
-        "athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
-        "glue:GetDatabase", "glue:GetTable", "glue:GetPartitions", "glue:GetPartition",
-        "s3:GetBucketLocation", "s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload",
-        "bedrock:InvokeModel", "bedrock:ApplyGuardrail",
-    }, actions
-    # Results writes only under the Athena results prefix.
-    put = [s for s in _policy_statements(ANALYST, "analyst_allow") if '"s3:PutObject"' in s]
-    assert len(put) == 1 and "athena-results/*" in put[0] and "apigw" not in put[0]
-    # Foundation models are reachable only through the inference profile.
-    fm = [s for s in _policy_statements(ANALYST, "analyst_allow") if "analyst_model_arns" in s]
-    assert len(fm) == 1 and "bedrock:InferenceProfileArn" in fm[0] and "analyst_profile_arns" in fm[0]
+    assert {k: sorted(v) for k, v in _analyst_actions().items()} == {
+        "athena": ["athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
+                   "athena:StartQueryExecution"],
+        "glue_read": ["glue:GetDatabase", "glue:GetPartition", "glue:GetPartitions", "glue:GetTable"],
+        "bucket": ["s3:GetBucketLocation", "s3:ListBucket"],
+        "read_logs": ["s3:GetObject"],
+        "write_results": ["s3:AbortMultipartUpload", "s3:PutObject"],
+        "invoke": ["bedrock:InvokeModel"],
+        "guardrail": ["bedrock:ApplyGuardrail"],
+    }
+    allows = [s for s in _policy_statements(ANALYST, "analyst_allow")
+              if not re.search(r'effect\s*=\s*"Deny"', s)]
+    got = {}
+    for s in allows:
+        sid = re.search(r'sid\s*=\s*"(\w+)"', s).group(1)
+        res = re.search(r"resources\s*=\s*(.+?)(?:\n\s*(?:condition|\})|$)", s, re.S).group(1)
+        got[sid] = (sorted(_stmt_actions(s)), re.sub(r"\s+", " ", res.strip()))
+        assert '"*"' not in res, sid
+    bucket = "local.analyst_logs_bucket"
+    assert got == {
+        "AnalystAthenaQueries": (["athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
+                                  "athena:StartQueryExecution"], "[local.analyst_workgroup_arn]"),
+        "AnalystGlueRead": (["glue:GetDatabase", "glue:GetPartition", "glue:GetPartitions", "glue:GetTable"],
+                            '[ "arn:aws:glue:${var.region}:${local.account_id}:catalog", '
+                            '"arn:aws:glue:${var.region}:${local.account_id}:database/botdef_logs_dev", '
+                            '"arn:aws:glue:${var.region}:${local.account_id}:table/botdef_logs_dev/*", ]'),
+        "AnalystLogsBucket": (["s3:GetBucketLocation", "s3:ListBucket"], f"[{bucket}]"),
+        "AnalystReadLogs": (["s3:GetObject"],
+                            f'[ "${{{bucket}}}/apigw/*", "${{{bucket}}}/app/*", "${{{bucket}}}/waf/*", '
+                            f'"${{{bucket}}}/athena-results/*", ]'),
+        "AnalystWriteResults": (["s3:AbortMultipartUpload", "s3:PutObject"],
+                                f'["${{{bucket}}}/athena-results/*"]'),
+        "AnalystInvokeViaProfile": (["bedrock:InvokeModel"], "local.analyst_profile_arns"),
+        "AnalystInvokeModelOnlyViaProfile": (["bedrock:InvokeModel"], "local.analyst_model_arns"),
+        "AnalystApplyGuardrail": (["bedrock:ApplyGuardrail"], "[aws_bedrock_guardrail.analyst.guardrail_arn]"),
+    }, got
+    fm = [s for s in allows if "AnalystInvokeModelOnlyViaProfile" in s][0]
+    assert 'variable = "bedrock:InferenceProfileArn"' in fm and "local.analyst_profile_arns" in fm
     assert "arn:aws:bedrock:us-*::foundation-model/${m.model_id}" in _analyst_text()
+
+
+def test_boundary_protects_analyst_role_from_bounded_roles():
+    # botdef-analyst matches botdef-*, which the deploy/operator statements may rewrite.
+    statements = _policy_statements("infra/envs/foundation/main.tf", "boundary")
+    deny = [s for s in statements if re.search(r'sid\s*=\s*"DenyFoundationRoleChanges"', s)][0]
+    assert "local.analyst_role_arn" in deny and re.search(r'actions\s*=\s*\["iam:\*"\]', deny)
 
 
 def test_analyst_is_inside_boundary_and_reachable_from_operator():
