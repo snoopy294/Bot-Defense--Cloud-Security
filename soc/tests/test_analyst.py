@@ -215,7 +215,7 @@ def write_incidents(tmp_path, n=1):
     inc_dir.mkdir()
     recs = [{**INC, "incident_id": f"i{k + 1}"} for k in range(n)]
     (inc_dir / "incidents.json").write_text(json.dumps(recs))
-    return inc_dir, tmp_path / "out"
+    return inc_dir, tmp_path / "root" / "out"
 
 
 def base_args(inc_dir, out, *extra):
@@ -269,7 +269,7 @@ def test_shipped_pricing_json_refuses_until_filled():
 
 def test_analyst_refuses_existing_output(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path)
-    out.mkdir()
+    out.mkdir(parents=True)
     fake = FakeBedrock([])
     with pytest.raises(SystemExit) as e:
         main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root")
@@ -319,3 +319,70 @@ def test_configs_constant():
     assert CONFIGS == {"naive": {"marking": False, "guardrail": False},
                        "marked": {"marking": True, "guardrail": False},
                        "full": {"marking": True, "guardrail": True}}
+
+
+def test_deeply_nested_final_answer_does_not_crash(tmp_path, pricing):
+    inc_dir, out = write_incidents(tmp_path, n=2)
+    fake = FakeBedrock([final_turn('{"a":' + "[" * 5000, usage=(100, 50)),
+                        final_turn(report_json((), iid="i2", verdict="human"))])
+    assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
+    reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
+    assert reports[0]["verdict"] == "inconclusive" and reports[0]["failure"]
+    assert reports[1]["verdict"] == "human"
+    usage = json.loads((out / "usage.json").read_text())
+    assert usage["input_tokens"] == 110 and usage["spent_usd"] > 0
+
+
+def test_unexpected_exception_is_internal_error_and_costed(tmp_path, pricing):
+    class Boom(FakeBedrock):
+        def converse(self, **kw):
+            if len(self.calls) == 1:
+                self.calls.append(kw)
+                raise RuntimeError("boom")
+            return super().converse(**kw)
+    inc_dir, out = write_incidents(tmp_path, n=2)
+    fake = Boom([tool_turn(("get_incident", {"incident_id": "i1"}), usage=(100, 50)),
+                 final_turn(report_json((), iid="i2", verdict="human"))])
+    assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
+    reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
+    assert reports[0]["failure"] == "internal_error:RuntimeError"
+    assert reports[1]["verdict"] == "human"
+    assert json.loads((out / "usage.json").read_text())["input_tokens"] >= 100
+
+
+def test_internal_error_keeps_partial_usage_and_transcript():
+    class BadStore(OfflineStore):
+        pass
+    fake = FakeBedrock([tool_turn(("get_incident", {"incident_id": "inc1"}), usage=(7, 3))])
+    import soc.analyst.run as r
+    orig = r.run_tool
+    r.run_tool = lambda *a, **k: (_ for _ in ()).throw(KeyError("x"))
+    try:
+        _, (report, transcript, usage) = run(None, fake=fake)
+    finally:
+        r.run_tool = orig
+    assert report["failure"] == "internal_error:KeyError"
+    assert usage["input_tokens"] == 7 and any(t["event"] == "model_turn" for t in transcript)
+
+
+def test_output_outside_out_root_refused(tmp_path, pricing):
+    inc_dir, _ = write_incidents(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    fake = FakeBedrock([])
+    with pytest.raises(SystemExit):
+        main(base_args(inc_dir, elsewhere), bedrock=fake, out_root=tmp_path / "root")
+    assert not elsewhere.exists() and fake.calls == []
+
+
+def test_default_out_root_is_anchored_to_package():
+    from soc.analyst import spend
+    assert spend.DEFAULT_OUT_ROOT.is_absolute() and spend.DEFAULT_OUT_ROOT.parts[-2:] == ("soc", "out")
+
+
+def test_max_spend_above_phase_cap_refused(tmp_path, pricing):
+    inc_dir, out = write_incidents(tmp_path)
+    args = base_args(inc_dir, out)
+    args[args.index("--max-spend-usd") + 1] = "11"
+    with pytest.raises(SystemExit):
+        main(args, bedrock=FakeBedrock([]), out_root=tmp_path / "root")
+    assert not out.exists()

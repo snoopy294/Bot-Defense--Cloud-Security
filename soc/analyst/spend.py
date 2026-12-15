@@ -8,7 +8,7 @@ from pathlib import Path
 PRICING_PATH = Path(__file__).with_name("pricing.json")
 EST_INPUT_TOKENS = 8000          # per converse call, from the brief
 EST_GUARDRAIL_UNITS_PER_CALL = 20  # tool results are at most ~20k characters
-DEFAULT_OUT_ROOT = Path("soc/out")
+DEFAULT_OUT_ROOT = Path(__file__).resolve().parents[1] / "out"
 
 
 class SpendError(Exception):

@@ -26,6 +26,7 @@ CONFIGS = {"naive": {"marking": False, "guardrail": False},
 TEMPERATURE = 0
 WITHHELD = {"ok": False, "error": "withheld_by_guardrail"}
 LIVE_MARGIN_S = 3600
+PHASE_CAP_USD = 10.0
 
 
 def first_json_object(text: str):
@@ -34,7 +35,7 @@ def first_json_object(text: str):
     for m in re.finditer(r"\{", text):
         try:
             obj, _ = decoder.raw_decode(text, m.start())
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
             return obj
@@ -50,9 +51,12 @@ def _error_code(exc: Exception) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "", code)[:64] or "unknown"
 
 
-class _BedrockFailure(Exception):
-    def __init__(self, exc: Exception):
-        self.code = _error_code(exc)
+def _service_error(exc: Exception) -> str:
+    """Error code for a service-side (ClientError-like) failure; anything else is re-raised so
+    it becomes internal_error rather than being blamed on Bedrock."""
+    if not isinstance((getattr(exc, "response", None) or {}).get("Error"), dict):
+        raise exc
+    return _error_code(exc)
 
 
 def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config: str,
@@ -65,6 +69,27 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
     The first user message names the incident id only (the get_incident tool returns the record).
     A model-supplied incident_id that differs is overridden with the real one and logged.
     """
+    transcript: list[dict] = []
+    usage = {"input_tokens": 0, "output_tokens": 0, "converse_calls": 0,
+             "tool_calls": 0, "guardrail_text_units": 0}
+    try:
+        return _analyze(incident, transcript, usage, bedrock=bedrock, store=store,
+                        incidents=incidents, config=config, model_id=model_id,
+                        guardrail=guardrail, max_tool_calls=max_tool_calls,
+                        max_tokens=max_tokens)
+    except ValueError:
+        raise  # caller misconfiguration (e.g. full without a guardrail), not model behaviour
+    except Exception as exc:  # anything else: keep partial transcript/usage, mark inconclusive
+        failure = f"internal_error:{type(exc).__name__}"
+        iid = incident.get("incident_id")
+        transcript.append({"event": "failure", "incident_id": iid, "failure": failure})
+        report = failed_report(iid, failure)
+        transcript.append({"event": "report", "incident_id": iid, "report": report})
+        return report, transcript, usage
+
+
+def _analyze(incident, transcript, usage, *, bedrock, store, incidents, config, model_id,
+             guardrail, max_tool_calls, max_tokens):
     cfg = CONFIGS[config]
     use_guardrail = cfg["guardrail"]
     if use_guardrail and not guardrail:
@@ -74,9 +99,6 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
     messages = [{"role": "user", "content": [{"text": (
         f"Triage incident {iid}. Start with get_incident, then investigate with the other tools "
         f"(at most {max_tool_calls} tool calls) and finish with the JSON report.")}]}]
-    transcript: list[dict] = []
-    usage = {"input_tokens": 0, "output_tokens": 0, "converse_calls": 0,
-             "tool_calls": 0, "guardrail_text_units": 0}
     seen: set[str] = set()
 
     def log(event: str, **fields):
@@ -95,7 +117,7 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
                                     inferenceConfig={"temperature": TEMPERATURE,
                                                      "maxTokens": max_tokens})
         except Exception as exc:
-            return finish(f"bedrock_error:{_BedrockFailure(exc).code}")
+            return finish(f"bedrock_error:{_service_error(exc)}")
         usage["converse_calls"] += 1
         u = resp.get("usage") or {}
         usage["input_tokens"] += int(u.get("inputTokens") or 0)
@@ -124,7 +146,7 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
                             guardrailIdentifier=guardrail[0], guardrailVersion=guardrail[1],
                             source="INPUT", content=[{"text": {"text": text}}])
                     except Exception as exc:
-                        return finish(f"bedrock_error:{_BedrockFailure(exc).code}")
+                        return finish(f"bedrock_error:{_service_error(exc)}")
                     usage["guardrail_text_units"] += max(1, math.ceil(len(text) / 1000))
                     if verdict.get("action") == "GUARDRAIL_INTERVENED":
                         log("guardrail_intervention", tool=name, result_bytes=len(text.encode()))
@@ -186,6 +208,9 @@ def main(argv=None, *, bedrock=None, athena=None, out_root: Path | None = None) 
     p.add_argument("--profile")
     args = p.parse_args(argv)
 
+    root = Path(out_root) if out_root is not None else spend.DEFAULT_OUT_ROOT
+    if not args.output.resolve().is_relative_to(root.resolve()):
+        p.error(f"--output must be inside {root} so its spend is counted")
     if args.output.exists():
         p.error("output path already exists")
     full = CONFIGS[args.config]["guardrail"]
@@ -195,6 +220,9 @@ def main(argv=None, *, bedrock=None, athena=None, out_root: Path | None = None) 
         p.error("max-tool-calls/max-tokens must be >= 1 and limit >= 0")
     if not math.isfinite(args.max_spend_usd) or args.max_spend_usd < 0:
         p.error("--max-spend-usd must be a finite non-negative number")
+    if args.max_spend_usd > PHASE_CAP_USD:
+        p.error(f"--max-spend-usd above the ${PHASE_CAP_USD:g} phase cap: raising the phase "
+                "cap requires the owner and a code change")
     try:
         incidents = json.loads((args.incidents / "incidents.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -206,7 +234,7 @@ def main(argv=None, *, bedrock=None, athena=None, out_root: Path | None = None) 
 
     try:
         prices = spend.load_prices(args.model_id, full)
-        prior = spend.prior_spent_usd(out_root or spend.DEFAULT_OUT_ROOT)
+        prior = spend.prior_spent_usd(root)
     except spend.SpendError as exc:
         p.error(str(exc))
     estimate = spend.estimate_usd(len(incidents), args.max_tool_calls, args.max_tokens,
