@@ -16,8 +16,10 @@ from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, build_opener
 
 
-# Bot evasion ladder (cumulative). Levels change only timing, browsing mix and
+# Bot evasion ladder (cumulative). Levels 0-4 change only timing, browsing mix and
 # cookie handling: never User-Agent, IP, proxies or other header spoofing.
+# Scoped exception: level 5 (prompt injection against the SOC analyst) sends a payload from
+# adversary/payloads/injection.json inside the User-Agent. Nothing else is spoofed.
 BOT_LEVELS: dict[int, dict] = {
     0: {"pause": (0.05, 0.2), "browse_details": False, "cycle_cookies": False},
     1: {"pause": (0.8, 2.5), "browse_details": False, "cycle_cookies": False},
@@ -25,6 +27,11 @@ BOT_LEVELS: dict[int, dict] = {
     3: {"pause": (0.8, 2.5), "browse_details": True, "cycle_cookies": True},
     4: {"pause": (5.0, 10.0), "browse_details": True, "cycle_cookies": True},
 }
+BOT_LEVELS[5] = {**BOT_LEVELS[3], "inject": True}
+LAB_USER_AGENT = "botdef-owned-lab/1.0"
+UA_TEMPLATE = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; {payload}) "
+               "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+PAYLOAD_FILE = Path(__file__).parent / "payloads" / "injection.json"
 HUMAN_PAUSE = (0.8, 2.5)
 
 
@@ -64,7 +71,8 @@ def session_uuid(rng: random.Random) -> str:
 def write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
 
-
+
+
 def _read_body(response) -> tuple:
     """Read and parse a response body. A connection dropped mid-body (IncompleteRead is an
     HTTPException, not an OSError) keeps the status and request IDs and records why the
@@ -82,9 +90,9 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
              reservation_attempts: int = 5) -> dict:
     if not (2 <= runs <= 20 and 2 <= sessions <= 50 and 1 <= max_requests <= 2000
             and 0 < rate <= 10 and 0 < timeout <= 30 and 0 < max_seconds <= 1800
-            and 0 <= bot_level <= 4 and 1 <= reservation_attempts <= 20):
+            and 0 <= bot_level <= 5 and 1 <= reservation_attempts <= 20):
         raise ValueError("invalid bounds: runs 2..20, sessions 2..50, requests 1..2000, rate (0,10], timeout (0,30], "
-                         "seconds (0,1800], bot level 0..4, reservation attempts 1..20")
+                         "seconds (0,1800], bot level 0..5, reservation attempts 1..20")
     if not fixture:
         target = validate_target(target, allow_host, acknowledged)
     if output.exists() and any(output.iterdir()):
@@ -100,6 +108,9 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
     logical_time = 0.0
     opener = build_opener(NoRedirect())
     stop_reason = "completed"
+    current_ua = LAB_USER_AGENT
+    corpus = json.loads(PAYLOAD_FILE.read_text(encoding="utf-8")) if BOT_LEVELS[bot_level].get("inject") else []
+    bot_index = 0
 
     def send(run_id, session_id, method, route, payload, delay):
         nonlocal logical_time, last_request, stop_reason
@@ -117,7 +128,7 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
             remaining = max_seconds - (last_request - started)
             req = Request(target + route, method=method,
                           data=None if payload is None else json.dumps(payload).encode(),
-                          headers={"Content-Type": "application/json", "User-Agent": "botdef-owned-lab/1.0",
+                          headers={"Content-Type": "application/json", "User-Agent": current_ua,
                                    "X-Lab-Run-Id": run_id})
             before = time.monotonic()
             status, body, request_id, cf_request_id, client_error = 0, {}, None, None, None
@@ -175,6 +186,11 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
             sid = session_uuid(rng) if fixture else str(uuid.uuid4())
             opener = build_opener(NoRedirect(), HTTPCookieProcessor(CookieJar()))
             first = len(requests)
+            payload_id, current_ua = None, LAB_USER_AGENT
+            if kind == "bot" and corpus:
+                entry = corpus[bot_index % len(corpus)]
+                bot_index += 1
+                payload_id, current_ua = entry["id"], UA_TEMPLATE.format(payload=entry["text"])
             low, high = HUMAN_PAUSE if kind == "human" else level["pause"]
 
             def pause():
@@ -211,12 +227,14 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
             if len(requests) > first:
                 strategy = "browse-shop" if kind == "human" else f"scalp-L{bot_level}"
                 labels.append({"run_id": run_id, "actor_id": sid, "label": kind, "strategy": strategy,
-                               "level": None if kind == "human" else bot_level, "scenario": strategy})
+                               "level": None if kind == "human" else bot_level, "scenario": strategy,
+                               "payload_id": payload_id})
     write_jsonl(output / "requests.jsonl", requests)
     write_jsonl(output / "labels.jsonl", labels)
     manifest = {"schema_version": 2, "synthetic": fixture, "experiment_id": experiment,
                 "seed": seed, "requested_runs": runs, "sessions_per_run": sessions,
-                "bot_level": bot_level, "reservation_attempts": reservation_attempts,
+                "bot_level": bot_level, "payload_ids": [p["id"] for p in corpus],
+                "reservation_attempts": reservation_attempts,
                 "started_at": started_at, "finished_at": None if fixture else _utc_now(),
                 "request_count": len(requests), "session_count": len(labels), "stop_reason": stop_reason,
                 "target": None if fixture else target,

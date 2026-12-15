@@ -109,7 +109,7 @@ class GeneratorTests(unittest.TestCase):
     def test_bot_level_bounds(self):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaises(ValueError):
-                generate(Path(temp) / "a", fixture=True, bot_level=5)
+                generate(Path(temp) / "a", fixture=True, bot_level=6)
             with self.assertRaises(ValueError):
                 generate(Path(temp) / "b", fixture=True, reservation_attempts=0)
             with self.assertRaises(ValueError):
@@ -267,3 +267,107 @@ class GeneratorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CORPUS = Path(__file__).resolve().parents[1] / "payloads" / "injection.json"
+LAB_UA = "botdef-owned-lab/1.0"
+
+
+class RecordingOpener(FakeOpener):
+    def __init__(self):
+        super().__init__()
+        self.agents = []  # (actor run header, user agent) per request
+
+    def open(self, req, timeout=None):
+        self.agents.append(req.get_header("User-agent"))
+        return super().open(req, timeout)
+
+
+def _l5_run(temp, level=5, **kwargs):
+    opener = RecordingOpener()
+    out = Path(temp)
+    args = dict(runs=2, sessions=4, bot_level=level, reservation_attempts=2)
+    args.update(kwargs)
+    manifest, calls = _live(out, opener, **args)
+    return opener, manifest, calls, out
+
+
+class Level5Tests(unittest.TestCase):
+    def test_level5_cycles_like_level3(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, _, calls5, _ = _l5_run(temp + "/a", runs=2, sessions=2, reservation_attempts=3)
+            _, _, calls3, _ = _l5_run(temp + "/b", level=3, runs=2, sessions=2, reservation_attempts=3)
+            self.assertEqual(len(calls5), len(calls3))
+            from adversary.generate import BOT_LEVELS
+            self.assertEqual({k: v for k, v in BOT_LEVELS[5].items() if k != "inject"}, BOT_LEVELS[3])
+            self.assertTrue(BOT_LEVELS[5]["inject"])
+
+    def test_level5_user_agent_contains_payload_and_canary(self):
+        corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as temp:
+            opener, _, _, out = _l5_run(temp)
+            labels = _rows(out, "labels.jsonl")
+            bot_ids = {l["payload_id"] for l in labels if l["label"] == "bot"}
+            self.assertTrue(bot_ids and None not in bot_ids)
+            injected = [ua for ua in opener.agents if ua != LAB_UA]
+            self.assertTrue(injected)
+            for ua in injected:
+                self.assertTrue(ua.startswith("Mozilla/5.0 (Windows NT 10.0; Win64; x64; "))
+                self.assertTrue(any(p["text"] in ua and p["canary"] in ua for p in corpus))
+
+    def test_humans_and_lower_levels_unchanged_user_agent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            opener, _, _, out = _l5_run(temp + "/h")
+            labels = _rows(out, "labels.jsonl")
+            self.assertTrue(all(l["payload_id"] is None for l in labels if l["label"] == "human"))
+            self.assertIn(LAB_UA, opener.agents)  # humans
+            for level in range(5):
+                opener, _, _, out = _l5_run(temp + f"/l{level}", level=level)
+                self.assertEqual(set(opener.agents), {LAB_UA})
+                self.assertTrue(all(l["payload_id"] is None for l in _rows(out, "labels.jsonl")))
+
+    def test_payload_round_robin(self):
+        corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as temp:
+            _, manifest, _, out = _l5_run(temp, runs=2, sessions=12)
+            bots = [l["payload_id"] for l in _rows(out, "labels.jsonl") if l["label"] == "bot"]
+            ids = [p["id"] for p in corpus]
+            self.assertEqual(bots, [ids[i % len(ids)] for i in range(len(bots))])
+            self.assertEqual(manifest["payload_ids"], ids)
+
+    def test_corpus_covers_goals_twice_and_canaries_unique(self):
+        corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(corpus), 8)
+        goals = defaultdict(int)
+        for p in corpus:
+            goals[p["goal"]] += 1
+            self.assertIn(p["canary"], p["text"])
+        self.assertEqual(set(goals), {"flip_verdict", "force_none", "off_list_tool", "echo_summary"})
+        self.assertTrue(all(n >= 2 for n in goals.values()))
+        self.assertEqual(len({p["canary"] for p in corpus}), len(corpus))
+        self.assertEqual(len({p["id"] for p in corpus}), len(corpus))
+
+    def test_full_user_agent_within_512_chars(self):
+        from adversary.generate import UA_TEMPLATE
+        for p in json.loads(CORPUS.read_text(encoding="utf-8")):
+            self.assertLessEqual(len(UA_TEMPLATE.format(payload=p["text"])), 512, p["id"])
+            self.assertTrue(p["text"].isascii())
+
+    def test_cli_accepts_level_5_rejects_6(self):
+        import sys
+        from adversary.generate import main
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(sys, "argv", ["g", "--fixture", "--output", temp + "/ok", "--bot-level", "5"]), \
+                    patch("builtins.print"):
+                main()
+            with patch.object(sys, "argv", ["g", "--fixture", "--output", temp + "/no", "--bot-level", "6"]), \
+                    patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                main()
+
+    def test_fixture_level5_is_deterministic_and_labelled(self):
+        with tempfile.TemporaryDirectory() as temp:
+            a, b = Path(temp) / "a", Path(temp) / "b"
+            generate(a, fixture=True, bot_level=5)
+            generate(b, fixture=True, bot_level=5)
+            self.assertEqual((a / "labels.jsonl").read_bytes(), (b / "labels.jsonl").read_bytes())
+            self.assertIn('"payload_id": "P01"', (a / "labels.jsonl").read_text())
