@@ -140,3 +140,34 @@ def test_no_aws_write_calls():
         assert not re.search(bad, src, re.I), bad
     assert not re.search(r"\b(put|update|delete)_\w+\s*\(", src)
     assert re.findall(r"client\(\s*[\"'](\w+)", src) in ([], ["sts"])
+
+
+def test_unterminated_decisions_file_not_corrupted(tmp_path):
+    write_reports(tmp_path, [report("i1"), report("i2")])
+    dec = tmp_path / "decisions.jsonl"
+    decide(tmp_path, dec, prompt=answers("a", "s"), operator="op", now=NOW)
+    dec.write_bytes(dec.read_bytes().rstrip(b"\n"))
+    assert decide(tmp_path, dec, prompt=answers("r"), operator="op", now=NOW) == 1
+    rows = lines_of(dec)
+    assert [r["incident_id"] for r in rows] == ["i1", "i2"]
+    assert decide(tmp_path, dec, prompt=answers(), operator="op", now=NOW) == 0
+
+
+def test_cp1252_console_does_not_crash(monkeypatch):
+    import io
+    import sys
+    buf = io.BytesIO()
+    fake = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", fake)
+    monkeypatch.setattr("builtins.input", lambda *_: "s")
+    assert approve.ask(report("i1", summary="\u4e2d\u6587 caf\u00e9")) == "s"
+    fake.flush()
+    assert b"caf" in buf.getvalue()
+
+
+def test_deeply_nested_report_line_skipped(tmp_path):
+    good = json.dumps(report("i1"), sort_keys=True)
+    (tmp_path / "reports.jsonl").write_bytes(
+        (("[" * 100000) + "\n" + good + "\n").encode())
+    dec = tmp_path / "decisions.jsonl"
+    assert decide(tmp_path, dec, prompt=answers("a"), operator="op", now=NOW) == 1

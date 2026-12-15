@@ -60,15 +60,23 @@ def render_report(report: dict) -> str:
     return "\n".join(lines)
 
 
+def _emit(text: str, stream=None) -> None:
+    """Print without ever raising UnicodeEncodeError on a legacy console."""
+    stream = stream or sys.stdout
+    enc = getattr(stream, "encoding", None) or "utf-8"
+    stream.write(text.encode(enc, errors="replace").decode(enc, errors="replace") + "\n")
+    stream.flush()
+
+
 def ask(report: dict) -> str:
     """Interactive prompt. Returns 'a', 'r' or 's'; re-asks on anything else;
     raises EOFError at end of input."""
-    print("\n" + render_report(report))
+    _emit("\n" + render_report(report))
     while True:
         ans = input("[a]pprove / [r]eject / [s]kip? ").strip().lower()
         if ans in ANSWERS:
             return ans[0]
-        print("Please answer a, r or s.")
+        _emit("Please answer a, r or s.")
 
 
 def _load_reports(reports_dir: Path) -> list[tuple[dict, str]]:
@@ -80,7 +88,7 @@ def _load_reports(reports_dir: Path) -> list[tuple[dict, str]]:
             continue
         try:
             rep = json.loads(raw.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             print("warning: skipping unparsable report line", file=sys.stderr)
             continue
         if isinstance(rep, dict):
@@ -101,6 +109,18 @@ def _already_decided(path: Path) -> set[str]:
     return done
 
 
+def _lacks_final_newline(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            if f.tell() == 0:
+                return False
+            f.seek(-1, 2)
+            return f.read(1) != b"\n"
+    except OSError:
+        return False
+
+
 def decide(reports_dir: Path, decisions_path: Path, *, prompt: Callable[[dict], str],
            operator: str, now: Callable[[], datetime]) -> int:
     """Ask about each undecided report; append one line per approve/reject.
@@ -108,6 +128,7 @@ def decide(reports_dir: Path, decisions_path: Path, *, prompt: Callable[[dict], 
     decisions_path = Path(decisions_path)
     done = _already_decided(decisions_path)
     written = 0
+    needs_newline = _lacks_final_newline(decisions_path)
     for report, digest in _load_reports(Path(reports_dir)):
         if digest in done:
             continue
@@ -121,7 +142,10 @@ def decide(reports_dir: Path, decisions_path: Path, *, prompt: Callable[[dict], 
         row = {"incident_id": report.get("incident_id"), "report_sha256": digest,
                "decision": decision, "operator": operator,
                "decided_at_utc": now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-        with open(decisions_path, "a", encoding="utf-8") as f:
+        with open(decisions_path, "a", encoding="utf-8", newline="\n") as f:
+            if needs_newline:
+                f.write("\n")
+                needs_newline = False
             f.write(json.dumps(row, sort_keys=True) + "\n")
         done.add(digest)
         written += 1
@@ -150,6 +174,9 @@ def main(argv=None) -> int:
     p.add_argument("--decisions", type=Path, default=None,
                    help="default: <reports dir>/decisions.jsonl (append-only)")
     args = p.parse_args(argv)
+    for st in (sys.stdout, sys.stderr):
+        if hasattr(st, "reconfigure"):
+            st.reconfigure(errors="replace")
     dec = args.decisions or args.reports_dir / "decisions.jsonl"
     n = decide(args.reports_dir, dec, prompt=ask, operator=resolve_operator(),
                now=_utcnow)
