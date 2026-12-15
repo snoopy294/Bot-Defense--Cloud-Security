@@ -1,0 +1,106 @@
+import json
+
+import pytest
+
+from soc.events import Event
+from soc.incidents import analyst_records, build_incidents, main
+from soc.rules import Finding
+
+D1 = "D1-cart-without-product-view"
+D2 = "D2-fresh-session-burst"
+SEV = {D1: "medium", D2: "low"}
+
+
+def ev(rid, ts, session, route="POST /cart"):
+    return Event(request_id=rid, ts=ts, session_hash=session, route=route, status=200,
+                 product_id=None, outcome=None, source_ip="1.1.1.1", user_agent="ua")
+
+
+def finding(rule, session, ts):
+    return Finding(f"f-{rule}-{session}", rule, session, ts, (f"{session}-r",), SEV[rule])
+
+
+def world(n_findings=4, n_humans=40):
+    events, findings = [], []
+    for i in range(n_findings):
+        s = f"bot{i}"
+        events.append(ev(f"{s}-r", 1000 + i * 700, s))
+        findings.append(finding(D1, s, 1000 + i * 700))
+    for i in range(n_humans):
+        s = f"hum{i}"
+        events.append(ev(f"{s}-r", 100 + i * 150, s))
+    events.sort(key=lambda e: e.ts)
+    return findings, events
+
+
+def test_findings_grouped_per_window():
+    findings = [finding(D1, "a", 1000), finding(D1, "b", 1200), finding(D1, "c", 1400),
+                finding(D2, "d", 1100)]
+    incs = build_incidents(findings, [], controls_per_rule_incident=0, seed=1)
+    by_rule = {}
+    for i in incs:
+        by_rule.setdefault(i["rule_ids"][0], []).append(i)
+    assert len(by_rule[D2]) == 1 and by_rule[D2][0]["sessions"] == ["d"]
+    d1 = sorted(by_rule[D1], key=lambda i: i["window"]["start"])
+    assert [i["sessions"] for i in d1] == [["a", "b"], ["c"]]
+    assert d1[0]["window"] == {"start": 1000, "end": 1300}
+    assert d1[0]["severity"] == "medium" and d1[0]["finding_ids"] == ["f-D1-cart-without-product-view-a",
+                                                                       "f-D1-cart-without-product-view-b"]
+    assert all(i["kind_hidden"] == "rule" for i in incs)
+
+
+def test_session_cap_and_truncation_count():
+    findings = [finding(D1, f"s{i:02d}", 1000 + i) for i in range(25)]
+    (inc,) = build_incidents(findings, [], max_sessions=20, controls_per_rule_incident=0, seed=1)
+    assert len(inc["sessions"]) == 20 and inc["sessions_truncated"] == 5
+
+
+def test_controls_indistinguishable_fields():
+    findings, events = world()
+    incs = build_incidents(findings, events, controls_per_rule_incident=1.0, seed=3)
+    kinds = [i["kind_hidden"] for i in incs]
+    assert kinds.count("rule") == 4 and kinds.count("control") == 4
+    records = analyst_records(incs)
+    assert len(records) == 8
+    assert all("kind_hidden" not in r and "finding_ids" not in r for r in records)
+    assert len({tuple(sorted(r)) for r in records}) == 1
+    for r in records:
+        assert r["rule_ids"][0] in SEV and r["severity"] == SEV[r["rule_ids"][0]]
+    ids = [r["incident_id"] for r in records]
+    assert len(set(ids)) == 8 and all(len(i) == 12 for i in ids)
+    # ordering must not separate controls from rule incidents
+    kinds_in_order = [next(i["kind_hidden"] for i in incs if i["incident_id"] == r["incident_id"])
+                      for r in records]
+    assert kinds_in_order != sorted(kinds_in_order) and kinds_in_order != sorted(kinds_in_order, reverse=True)
+
+
+def test_control_lists_only_reserving_sessions():
+    findings, events = world()
+    events.append(ev("v-1", 150, "viewer", "GET /products"))
+    incs = build_incidents(findings, events, controls_per_rule_incident=1.0, seed=3)
+    for i in incs:
+        assert "viewer" not in i["sessions"]
+        assert len(i["sessions"]) <= 20
+
+
+def test_deterministic_with_seed():
+    findings, events = world()
+    a = build_incidents(findings, events, seed=7)
+    assert a == build_incidents(findings, events, seed=7)
+    assert a != build_incidents(findings, events, seed=8)
+
+
+def test_cli_writes_files_and_refuses_nonempty(tmp_path, monkeypatch):
+    import soc.incidents as mod
+    findings, events = world()
+    monkeypatch.setattr(mod, "load_raw", lambda p: events)
+    monkeypatch.setattr(mod, "RULES", {D1: lambda evs: findings})
+    out = tmp_path / "out"
+    assert main(["--raw", "x", "--output", str(out), "--seed", "1"]) == 0
+    records = json.loads((out / "incidents.json").read_text())
+    kinds = json.loads((out / "incident_kinds.json").read_text())
+    assert set(kinds) == {r["incident_id"] for r in records}
+    assert set(kinds.values()) == {"rule", "control"}
+    assert "kind_hidden" not in (out / "incidents.json").read_text()
+    with pytest.raises(SystemExit):
+        main(["--raw", "x", "--output", str(out), "--seed", "1"])
