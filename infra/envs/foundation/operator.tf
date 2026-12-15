@@ -24,6 +24,14 @@ data "aws_iam_policy_document" "operator_extra" {
     actions   = ["lambda:ListFunctions", "tag:GetResources", "ec2:DescribeRegions"]
     resources = ["*"]
   }
+
+  # The AI SOC analyst role (analyst.tf). Here, not in the operator policy alone, because the
+  # boundary caps the operator role and must allow the call too.
+  statement {
+    sid       = "OperatorAssumeAnalyst"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.analyst_role_arn]
+  }
 }
 
 #trivy:ignore:AWS-0345 s3:* is inherited from the deploy policy and resource-scoped to botdef-logs-* buckets only.

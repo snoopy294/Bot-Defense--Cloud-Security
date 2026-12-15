@@ -266,6 +266,7 @@ data "aws_iam_policy_document" "boundary" {
     data.aws_iam_policy_document.deploy.json,
     data.aws_iam_policy_document.workload_runtime.json,
     data.aws_iam_policy_document.operator_extra.json,
+    data.aws_iam_policy_document.analyst_allow.json,
   ]
 
   statement {

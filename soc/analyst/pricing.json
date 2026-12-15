@@ -1,8 +1,17 @@
 {
-  "_note": "filled in Task 9 from the Bedrock pricing page. Null prices make the analyst CLI refuse to run.",
+  "_note": "Prices are null until the owner fills them (null prices make the analyst CLI refuse to run). Never guess.",
   "models": {
-    "PLACEHOLDER_MODEL_ID_FILLED_IN_TASK_9": {"input_per_1k": null, "output_per_1k": null}
+    "us.anthropic.claude-sonnet-5-5": {
+      "input_per_1k": null,
+      "output_per_1k": null,
+      "_source": "fill from https://aws.amazon.com/bedrock/pricing/ (US East, on-demand); owner checkpoint"
+    },
+    "us.amazon.nova-pro-v1:0": {
+      "input_per_1k": null,
+      "output_per_1k": null,
+      "_source": "fill from https://aws.amazon.com/bedrock/pricing/ (US East, on-demand); owner checkpoint"
+    }
   },
   "guardrail_per_text_unit": null,
-  "_guardrail_note": "USD per ApplyGuardrail text unit (1 unit = up to 1000 characters); needed only for config full. Filled in Task 9."
+  "_guardrail_note": "USD per ApplyGuardrail text unit (1 unit = up to 1000 characters); needed only for config full. Left null on purpose: the lead (UNVERIFIED) is content filters at $0.15 per 1,000 text units, i.e. 0.00015 per unit. Verify on the Bedrock pricing page (Guardrails) before filling; owner checkpoint."
 }

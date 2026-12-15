@@ -420,3 +420,88 @@ def test_required_checks_run_on_every_pull_request():
     on_block = text.split("\njobs:", 1)[0]
     pr_trigger = on_block.split("\n  pull_request:", 1)[1]
     assert not re.search(r"^    (paths|paths-ignore|branches):", pr_trigger, re.M), pr_trigger
+
+ANALYST = "infra/envs/foundation/analyst.tf"
+
+
+def _analyst_text() -> str:
+    return (ROOT / ANALYST).read_text(encoding="utf-8")
+
+
+def test_analyst_role_trusts_only_operator_role():
+    trust = "\n".join(_policy_statements(ANALYST, "analyst_trust"))
+    assert re.search(r'actions\s*=\s*\["sts:AssumeRole"\]', trust), trust
+    assert re.search(r'type\s*=\s*"AWS"\s*\n\s*identifiers\s*=\s*\[local\.operator_role_arn\]', trust), trust
+    assert trust.count("principals") == 1 and '"*"' not in trust
+
+
+def test_analyst_role_has_boundary():
+    role = _resource_block(ANALYST, "aws_iam_role", "analyst")
+    assert "local.analyst_role_name" in role
+    assert 'analyst_role_name = "botdef-analyst"' in _analyst_text()
+    assert "permissions_boundary = aws_iam_policy.boundary.arn" in role
+    assert "analyst_trust" in role
+
+
+def test_analyst_role_has_explicit_write_deny():
+    denies = "\n".join(s for s in _policy_statements(ANALYST, "analyst_permissions")
+                       if re.search(r'effect\s*=\s*"Deny"', s))
+    for action in ("wafv2:*", "iam:*", "lambda:*", "dynamodb:*", "s3:Delete*"):
+        assert f'"{action}"' in denies, action
+    # Every bedrock action other than InvokeModel/ApplyGuardrail is denied by verb family, and
+    # the deny never names the two allowed actions (a NotAction deny would hit every service).
+    assert '"bedrock:Create*"' in denies and '"bedrock:Delete*"' in denies
+    assert not re.search(r'"bedrock:(InvokeModel|ApplyGuardrail|Invoke\*|Apply\*|\*)"', denies)
+    assert "not_actions" not in denies
+
+
+def test_analyst_allows_are_the_spec_list_only():
+    allows = "\n".join(s for s in _policy_statements(ANALYST, "analyst_allow")
+                       if not re.search(r'effect\s*=\s*"Deny"', s))
+    actions = set(re.findall(r'"((?:athena|glue|s3|bedrock|kms|sts):[A-Za-z*]+)"', allows))
+    actions.discard("bedrock:InferenceProfileArn")  # a condition key, not an action
+    assert actions == {
+        "athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
+        "glue:GetDatabase", "glue:GetTable", "glue:GetPartitions", "glue:GetPartition",
+        "s3:GetBucketLocation", "s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload",
+        "bedrock:InvokeModel", "bedrock:ApplyGuardrail",
+    }, actions
+    # Results writes only under the Athena results prefix.
+    put = [s for s in _policy_statements(ANALYST, "analyst_allow") if '"s3:PutObject"' in s]
+    assert len(put) == 1 and "athena-results/*" in put[0] and "apigw" not in put[0]
+    # Foundation models are reachable only through the inference profile.
+    fm = [s for s in _policy_statements(ANALYST, "analyst_allow") if "analyst_model_arns" in s]
+    assert len(fm) == 1 and "bedrock:InferenceProfileArn" in fm[0] and "analyst_profile_arns" in fm[0]
+    assert "arn:aws:bedrock:us-*::foundation-model/${m.model_id}" in _analyst_text()
+
+
+def test_analyst_is_inside_boundary_and_reachable_from_operator():
+    boundary = _braced((ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8"),
+                       (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
+                       .index('data "aws_iam_policy_document" "boundary"'))
+    assert "data.aws_iam_policy_document.analyst_allow.json" in boundary
+    extra = "\n".join(_policy_statements("infra/envs/foundation/operator.tf", "operator_extra"))
+    assert '"sts:AssumeRole"' in extra and "local.analyst_role_arn" in extra
+    outputs = (ROOT / "infra/envs/foundation/outputs.tf").read_text(encoding="utf-8")
+    for name in ("analyst_role_arn", "guardrail_id", "guardrail_version"):
+        assert f'output "{name}"' in outputs, name
+
+
+def test_guardrail_prompt_attack_high():
+    block = _resource_block(ANALYST, "aws_bedrock_guardrail", "analyst")
+    assert re.search(r'type\s*=\s*"PROMPT_ATTACK"', block)
+    assert re.search(r'input_strength\s*=\s*"HIGH"', block)
+    assert re.search(r'output_strength\s*=\s*"NONE"', block)
+    assert "blocked_input_messaging" in block and "blocked_outputs_messaging" in block
+    assert 'resource "aws_bedrock_guardrail_version" "analyst"' in _analyst_text()
+
+
+def test_analyst_pricing_has_profile_entries_with_no_invented_prices():
+    import json
+
+    data = json.loads((ROOT / "soc/analyst/pricing.json").read_text(encoding="utf-8"))
+    for profile in ("us.anthropic.claude-sonnet-5-5", "us.amazon.nova-pro-v1:0"):
+        entry = data["models"][profile]
+        assert entry["input_per_1k"] is None and entry["output_per_1k"] is None, profile
+        assert "owner checkpoint" in entry["_source"]
+    assert "PLACEHOLDER_MODEL_ID_FILLED_IN_TASK_9" not in data["models"]
