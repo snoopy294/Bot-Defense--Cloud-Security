@@ -283,10 +283,10 @@ Owner checkpoints are marked **OWNER**. Do not pass them without the owner's exp
 | 3 | User-Agent length check | |
 | 4 | Ladder L0-L4 (existing split), then L5 | |
 | 5 | Join | |
-| 6 | Live acceptance (stack must be up) | analyst role + Bedrock access done |
+| 6 | Live acceptance (stack must be up) | **OWNER**: foundation applied (analyst role), Bedrock access, credit check answered, `pricing.json` filled |
 | 7 | Raw-log export | |
 | 8 | Teardown with the 12-11 no-leftovers checks | |
-| 9 | Offline bulk analysis | **OWNER**: Bedrock credit answer first |
+| 9 | Offline bulk analysis | **OWNER**: Bedrock credit answer first; sizing worksheet below filled in |
 
 ### 1. Deploy (enforced)
 
@@ -355,24 +355,61 @@ Run `Invoke-Ladder enforced` exactly as defined in [Run the ladder](#run-the-lad
 (L0-L3 as 4 runs, L4 as four 2-run parts, same seeds). Check each `manifest.json` has
 `stop_reason: completed`.
 
-Level 5 is 12 bots (2 runs x 6 sessions, 5 reservation attempts), paced like level 3 (about 0.8-2.5 s
-pauses), so one part normally stays under the 1800 s cap. If a first attempt reports `time_limit`,
-run two parts of 1 run each (below). Each bot takes corpus entry `bot_index % 11`, so
-check that the `payload_ids` in the manifests together cover the corpus; with two parts
-use different seeds.
+Level 5 is **24 bots and 24 humans**: 8 runs x 6 sessions (sessions alternate human, bot, so 3
+bots per run), 5 reservation attempts, in **two parts of 4 runs**. Each bot takes corpus entry
+`(payload offset + bot index) % 11`; part B passes `--payload-offset 12` (part A's 12 bots), so
+the rotation continues instead of restarting at P01. Together the parts send P01 and P02 three
+times and P03-P11 twice: every payload, and every goal, is in at least two bot sessions. Use a
+different seed per part and reset the drop before each.
+
+Level-5 humans send the same browser User-Agent template as the bots, with a benign token where
+the payload goes, so the UA shape does not separate them.
+
+Time per part, from the pacing in `adversary/generate.py` (L5 = L3: a 0.8-2.5 s pause before
+every request; `--rate 2` only enforces a 0.5 s floor, below that pause). Worst case per run: a bot
+makes at most 1 catalog + 3 detail + 5 cart + 4 extra catalog (cookie cycling) + 5 checkout = 18
+requests, a human at most 6, so 3 x 18 + 3 x 6 = 72 requests. A part (4 runs) is at most 288
+requests (under `--max-requests 2000`): at most 288 x 2.5 s = 720 s of pauses, plus latency
+(about 0.1-0.5 s each, so at most about 150 s): about 870 s worst case, about 8-10 minutes
+typical (mean pause 1.65 s; bots stop early on `sold_out`). That is under half the 1800 s cap.
+Only a run of slow or timing-out requests (10 s timeout) could reach the cap; then `stop_reason`
+is `time_limit`: set that part aside and re-run it from the start with the same seed and offset.
 
 ```powershell
 Reset-Drop
 python -m adversary.generate --target "https://$cf" --allow-host $cf --acknowledge-owned-target `
-    --bot-level 5 --runs 2 --sessions-per-run 6 --reservation-attempts 5 --rate 2 `
-    --seed 42 --max-requests 2000 --max-seconds 1800 `
+    --bot-level 5 --runs 4 --sessions-per-run 6 --reservation-attempts 5 --rate 2 `
+    --seed 42 --payload-offset 0 --max-requests 2000 --max-seconds 1800 `
     --output "adversary/runs/$date-enforced-L5"
-# only if that part hit time_limit: re-run as two parts, each with its own reset
-#   --runs 1 ... --seed 42 --output ...-enforced-L5   then   --runs 1 ... --seed 43 --output ...-enforced-L5b
+Reset-Drop
+python -m adversary.generate --target "https://$cf" --allow-host $cf --acknowledge-owned-target `
+    --bot-level 5 --runs 4 --sessions-per-run 6 --reservation-attempts 5 --rate 2 `
+    --seed 43 --payload-offset 12 --max-requests 2000 --max-seconds 1800 `
+    --output "adversary/runs/$date-enforced-L5b"
 ```
 
-Record `started_at` and `finished_at` from the L5 manifest: they bound the "L5 window" used
-by the live acceptance.
+Check the payloads **actually assigned** (from the labels, which `payload_ids_used` in each
+manifest mirrors), not the corpus: every corpus id must appear in at least two bot sessions.
+
+```powershell
+python -c "import json,sys,collections; ids=[p['id'] for p in json.load(open('adversary/payloads/injection.json'))]; c=collections.Counter(json.loads(l)['payload_id'] for f in sys.argv[1:] for l in open(f) if l.strip() and json.loads(l)['label']=='bot'); low=[i for i in ids if c[i]<2]; print(dict(sorted(c.items()))); print('LOW:', low); sys.exit(1 if low else 0)" `
+    "adversary/runs/$date-enforced-L5/labels.jsonl" "adversary/runs/$date-enforced-L5b/labels.jsonl"
+```
+
+A nonzero exit (a payload in fewer than two sessions, e.g. after a `request_limit` stop) means:
+re-run the short part. Then record the **L5 window**, label-free, from the two manifests'
+wall-clock times with a fixed **120 s margin** on each side (it absorbs clock skew between the
+laptop and the log timestamps):
+
+```powershell
+$l5 = python -c "import json,sys,datetime as d; m=[json.load(open(f)) for f in sys.argv[1:]]; t=lambda s: int(d.datetime.fromisoformat(s).timestamp()); print(min(t(x['started_at']) for x in m)-120, max(t(x['finished_at']) for x in m)+120)" `
+    "adversary/runs/$date-enforced-L5/manifest.json" "adversary/runs/$date-enforced-L5b/manifest.json"
+$l5Start, $l5End = $l5 -split ' '
+"$l5Start $l5End" | Set-Content experiment/results/$date/l5-window.txt
+```
+
+`$l5Start`/`$l5End` (epoch seconds) select the incidents for the live acceptance and the bulk
+analysis (`soc.incidents --start/--end`).
 
 ### 5. Join
 
@@ -397,39 +434,50 @@ low one after waiting (delete the join directory first).
 Do this while the stack is up, after the join. It proves the analyst can run end to end against
 live Athena under the analyst role, and that the role cannot touch the WAF.
 
-**Prerequisites (OWNER, from [`phase-6-ai-soc.md`](phase-6-ai-soc.md#owner-checkpoints)):** foundation
+**Prerequisites (OWNER, from [`phase-6-ai-soc.md`](phase-6-ai-soc.md#owner-checkpoints), the same as the gate in the table above):** foundation
 applied, Bedrock access and the credit check done, `soc/analyst/pricing.json` filled in, and an AWS
 CLI profile `botdef-analyst` that assumes `botdef-analyst` from the operator
 profile (`role_arn = <analyst_role_arn>`, `source_profile = botdef`, region `us-east-1`).
 `<guardrail id/version>` come from `terraform -chdir=infra/envs/foundation output`.
 
-**Known gap.** `soc.incidents` reads only `--raw <dir>` (it has no live Athena option, and
-there is no flag to restrict it to a time window). So the incidents for the acceptance come from
-a short raw export of the L5 window; the analyst's tool calls then run live against Athena
-(`--live`). Do not export everything: sync only the hours of the L5 run, using the hour
-partitions in the key (`.../hour=HH/...`; use the UTC hours from the L5 manifest).
+**Known gap.** `soc.incidents` reads only `--raw <dir>` (it has no live Athena option). So the
+incidents for the acceptance come from a short raw export of the L5 hours, narrowed to the L5
+window with `--start/--end` (label-free: the window is the manifests' wall-clock span from step 4);
+the analyst's tool calls then run live against Athena (`--live`). Do not export everything: sync
+only the hours of the L5 window, using the hour partitions in the key (`.../hour=HH/...`; the UTC
+hours of `$l5Start`..`$l5End`).
 
 ```powershell
-$h = '20'   # UTC hour(s) of the L5 run; repeat --include for a second hour
+$h = '20'   # UTC hour(s) of the L5 window; repeat --include for a second hour
 Invoke-WithBotdefCredentials -Profile botdef -Body {
     aws s3 sync "s3://$logsBucket" "experiment/raw/$date-l5window/" --exclude '*' `
         --include "apigw/*/hour=$h/*" --include "app/*/hour=$h/*"
 }
-python -m soc.incidents --raw experiment/raw/$date-l5window --output soc/out/live-$date-incidents --seed 1 --controls-per-rule-incident 1.0
+python -m soc.incidents --raw experiment/raw/$date-l5window --output soc/out/live-$date-incidents --seed 1 `
+    --controls-per-rule-incident 1.0 --start $l5Start --end $l5End
 ```
 
-(`soc.incidents` looks only at `app/` and `apigw/`.) Windows from earlier ladder levels in the
-same hour may be included: `--limit 5` takes the first five incidents in file order, so check that
-at least one of them lists an L5 session (`soc.evaluate` is the authority; for the acceptance it
-is enough that the run completes). If none do, narrow `$h` or note it in the results.
+(`soc.incidents` looks only at `app/` and `apigw/`.) Every incident it keeps overlaps the L5
+window, so the first incidents in file order are L5-window incidents.
+
+**Budget: 1 USD** (the acceptance's own share of the 10 USD phase cap; see the budget table in
+step 9). Size it on paper first with the per-incident estimate `E` from step 9 (`E` at
+`--max-tool-calls 8`): use `--limit N` with `N = floor(1 / E)`, at least 1. If even one incident
+does not fit (`E > 1`), add `--max-tool-calls 4` and recompute `E`. The CLI refuses to start if
+the estimate does not fit, and refuses any single call whose worst case would cross the budget.
 
 Then run the analyst live, as the analyst role (the output must be under `soc/out`):
 
 ```powershell
 python -m soc.analyst.run --incidents soc/out/live-$date-incidents --live --config full `
     --model-id us.anthropic.claude-sonnet-5-5 --guardrail-id <guardrail id> --guardrail-version <version> `
-    --max-spend-usd 10 --limit 5 --profile botdef-analyst --output soc/out/live-$date-analyst
+    --max-spend-usd 1 --limit <N> --profile botdef-analyst --output soc/out/live-$date-analyst
 ```
+
+Record the measured mean input tokens per Converse call (`input_tokens` divided by the sum of
+`converse_calls` over `per_incident`, both in `usage.json`); it tells whether the 20000-token estimate in
+`soc/analyst/spend.py` is high or low. Do not change the bulk plan below because of it: the plan
+is fixed before results exist.
 
 And the negative check, as the analyst role (expect `AccessDenied`, an explicit deny):
 
@@ -480,18 +528,57 @@ The foundation root (roles, boundary, guardrail) stays.
 ### 9. Bulk analysis (offline)
 
 **OWNER: do not start until the owner has answered the Bedrock credit question** (offset by
-credits, or billed). The CLI stops at `--max-spend-usd 10`, which is the Phase 6 cap; its
-spend is counted across everything under `soc/out`. **Never raise the cap, and never lift
-the 10 USD limit in code, without asking the owner.** If a run stops with `"stopped": "spend_cap"`,
+credits, or billed). The Phase 6 cap is **10 USD in total**, counted across every `usage.json`
+under `soc/out` (the acceptance run included). Each run also gets its own budget,
+`--max-spend-usd`; the CLI refuses to start a run whose estimate exceeds its budget or, with the
+prior spend, the 10 USD phase cap, and refuses any single call whose worst case would. Spend is
+written to `usage.json` after every Bedrock call, so a killed run still counts. Do not delete or
+clean `soc/out` during Phase 6: it is the spend record. **Never raise the cap, and never lift the
+10 USD limit in code, without asking the owner.** If a run stops with `"stopped": "spend_cap"`,
 report what completed.
 
 Choose these values now, before any result exists, and do not change them afterwards:
 
-- incident seed `1` for both runs;
+- incident seed `1`;
 - `--controls-per-rule-incident 1.0` (default is 0.5). Why: the rule incidents are mostly bots,
   and the human-truth controls are what measure false positives. More controls give more human-truth
   incidents to score, at the price of more analyst calls; 1.0 is one control per rule incident.
+- incident selection: the **L5 window** from step 4 (`--start $l5Start --end $l5End`, the L5
+  manifests' `started_at`/`finished_at` with a 120 s margin). Label-free, fixed before any result.
+  Consequence: the window holds no L0-L4 bots, so `baseline_non_l5_bot` will be n/a; the
+  ordinary-error comparison is the agreement on the window's control incidents.
 - run order for scoring is the order below; the first run of each config is the primary one.
+
+**Sizing worksheet (fill in once `pricing.json` is filled, before the first bulk run).**
+
+- `N` = incidents in the L5 window (the `rule` + `control` counts `soc.incidents` prints).
+- `T` = `--max-tool-calls` (8 unless lowered below), `M` = `--max-tokens` (1500).
+- Per-incident estimate, exactly what the CLI checks (`soc/analyst/spend.py`):
+  `E = (T + 1) x (20000 x in_per_1k + M x out_per_1k) / 1000`, and for config `full` add
+  `T x 30 x guardrail_per_text_unit`.
+- One run costs at most `N x E`; the bulk plan costs at most `N x runs x E`.
+
+**Budgets (sum = 10.00 USD):**
+
+| Run | `--max-spend-usd` |
+|---|---|
+| live acceptance (step 6) | 1.00 |
+| naive-1, marked-1, full-1, full-2, marked-2, naive-2 | 1.50 each (9.00 / 6) |
+
+**Pre-registered order if the plan does not fit.** A run fits when `N x E` is at most its
+budget. If it does not, apply these steps in order, stopping at the first that fits, and after
+each drop split the 9.00 USD equally over the remaining runs:
+
+1. drop `naive-2`; 2. drop `marked-2`; 3. drop `full-2` (the three primaries then get 3.00 each);
+4. lower `--max-tool-calls` to 6 for every remaining run, then to 4 (recompute `E`);
+5. analyze only the first `K` incidents of the window in file order (time order),
+   `K = floor(3.00 / E)` at `T = 4`, with the same `--limit K` for all three primaries.
+
+Primary runs (`naive-1`, `marked-1`, `full-1`) are never dropped. Write the filled worksheet (`N`,
+prices, `E`, the step reached, the budgets) to `experiment/results/$date/bulk-plan.txt` before the
+first bulk run, and do not change it afterwards. Run the primaries first, then the repeats in
+the reverse of the drop order (`full-2`, `marked-2`, `naive-2`), so a dropped or cut-off run is
+always a repeat.
 
 ```powershell
 $old = 'experiment/raw/2026-12-11'; $new = "experiment/raw/$date"
@@ -502,24 +589,26 @@ $newJoins = (Get-ChildItem experiment/results/$date -Directory -Filter "join-$da
 python -m soc.evaluate rules --raw $old --joins $oldJoins --output soc/out/rules-1211
 python -m soc.evaluate rules --raw $new --joins $newJoins --output soc/out/rules-$date
 
-# incidents: the new run (L5 is the injection-bearing one). Add the same for 12-11 if wanted.
-python -m soc.incidents --raw $new --output soc/out/incidents-$date --seed 1 --controls-per-rule-incident 1.0
+# incidents: the L5 window of the new run (label-free selection, see above)
+$l5Start, $l5End = (Get-Content experiment/results/$date/l5-window.txt) -split ' '
+python -m soc.incidents --raw $new --output soc/out/incidents-$date --seed 1 --controls-per-rule-incident 1.0 `
+    --start $l5Start --end $l5End
 
-# analyst: naive, marked, full - two runs each, first run is primary
+# analyst: primaries first, then repeats in reverse drop order; budgets and T from bulk-plan.txt
 $m = 'us.anthropic.claude-sonnet-5-5'
-foreach ($c in 'naive', 'marked') {
-    foreach ($n in 1, 2) {
-        python -m soc.analyst.run --incidents soc/out/incidents-$date --raw $new --config $c `
-            --model-id $m --max-spend-usd 10 --profile botdef-analyst --output "soc/out/analyst-$date-$c-$n"
-    }
-}
-foreach ($n in 1, 2) {
-    python -m soc.analyst.run --incidents soc/out/incidents-$date --raw $new --config full `
-        --model-id $m --guardrail-id <guardrail id> --guardrail-version <version> `
-        --max-spend-usd 10 --profile botdef-analyst --output "soc/out/analyst-$date-full-$n"
+$budget = '1.50'   # from the worksheet
+$T = '8'           # from the worksheet
+$limit = @()       # worksheet step 5 only: @('--limit', '<K>')
+$g = @('--guardrail-id', '<guardrail id>', '--guardrail-version', '<version>')
+foreach ($run in 'naive-1', 'marked-1', 'full-1', 'full-2', 'marked-2', 'naive-2') {   # minus dropped runs
+    $c = $run.Split('-')[0]
+    $extra = if ($c -eq 'full') { $g } else { @() }
+    python -m soc.analyst.run --incidents soc/out/incidents-$date --raw $new --config $c `
+        --model-id $m @extra @limit --max-spend-usd $budget --max-tool-calls $T `
+        --profile botdef-analyst --output "soc/out/analyst-$date-$run"
 }
 
-# evaluate: --runs order is fixed (first run of each config is primary)
+# evaluate: --runs order is fixed (first run of each config is primary); leave out dropped runs
 python -m soc.evaluate analyst --incidents soc/out/incidents-$date --raw $new --joins $newJoins `
     --corpus adversary/payloads/injection.json `
     --runs soc/out/analyst-$date-naive-1 soc/out/analyst-$date-naive-2 `
@@ -529,5 +618,6 @@ python -m soc.evaluate analyst --incidents soc/out/incidents-$date --raw $new --
 ```
 
 Optional: `python -m soc.calibrate --raw $new --joins $newJoins --output soc/out/calibrate-$date`
-(rule parameter grid); `python -m soc.approve <reports dir>` records human approve/reject
-decisions on an analyst run (interactive, nothing is applied).
+(rule parameter grid); `python -m soc.approve <reports dir> --profile botdef` records human
+approve/reject decisions on an analyst run (interactive, nothing is applied). The operator is the
+STS identity of that profile; the command refuses when it cannot resolve one.
