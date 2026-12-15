@@ -104,3 +104,36 @@ def test_cli_writes_files_and_refuses_nonempty(tmp_path, monkeypatch):
     assert "kind_hidden" not in (out / "incidents.json").read_text()
     with pytest.raises(SystemExit):
         main(["--raw", "x", "--output", str(out), "--seed", "1"])
+
+
+def test_controls_anchor_at_event_times_not_fixed_grid():
+    findings, events = world()
+    incs = build_incidents(findings, events, controls_per_rule_incident=1.0, seed=3)
+    cart_ts = {e.ts for e in events}
+    for i in incs:
+        if i["kind_hidden"] == "control":
+            assert i["window"]["start"] in cart_ts
+            assert i["window"]["end"] - i["window"]["start"] == 300
+
+
+def test_mixed_included_and_human_preferred_and_no_duplicates():
+    findings, events = world(n_findings=6, n_humans=60)
+    incs = build_incidents(findings, events, controls_per_rule_incident=1.5, seed=5)
+    controls = [i for i in incs if i["kind_hidden"] == "control"]
+    assert len(controls) == 9
+    mixed = [c for c in controls if c["finding_ids"]]
+    assert 0 < len(mixed) < len(controls) - len(mixed)
+    ids = [i["incident_id"] for i in incs]
+    assert len(set(ids)) == len(ids)
+    sigs = {(i["rule_ids"][0], i["window"]["start"], tuple(i["sessions"])) for i in incs}
+    assert len(sigs) == len(incs)
+    starts = sorted(c["window"]["start"] for c in controls)
+    assert all(b - a >= 300 for a, b in zip(starts, starts[1:]))
+
+
+def test_fewer_eligible_windows_than_requested_returns_fewer():
+    findings = [finding(D1, "a", 1000)]
+    events = [ev("a-r", 1000, "a"), ev("h-r", 1100, "h")]
+    incs = build_incidents(findings, events, controls_per_rule_incident=5, seed=1)
+    controls = [i for i in incs if i["kind_hidden"] == "control"]
+    assert 0 < len(controls) < 5

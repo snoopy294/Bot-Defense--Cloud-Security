@@ -9,6 +9,7 @@ real finding IDs go to separate hidden files for the evaluator.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import random
@@ -44,14 +45,59 @@ def _make(kind: str, seed: int, rule_id: str, severity: str, start: float, windo
     }
 
 
-def _reserving_by_window(events: list[Event], origin: float, window_s: int) -> dict[int, set[str]]:
-    buckets: dict[int, set[str]] = {}
-    reserving = {h for h, evs in sessions(events).items()
-                 if any(e.route == RESERVE_ROUTE for e in evs)}
-    for e in events:
-        if e.route == RESERVE_ROUTE and e.session_hash in reserving:
-            buckets.setdefault(int((e.ts - origin) // window_s), set()).add(e.session_hash)
-    return buckets
+def _controls(findings, events, existing, severity, n_controls, window_s, max_sessions,
+              seed, rng) -> list[dict]:
+    """Pick control windows [ts, ts+window_s) anchored at a reserving (POST /cart) event.
+
+    Anchoring at a listed activity time mirrors rule windows (which start at a finding
+    ts), so window.start carries no fixed residue. A candidate is mixed if any finding
+    ts falls inside it. Human-only (unflagged) candidates are preferred, about 1/3 of
+    controls are mixed. Selected controls never overlap each other and never duplicate
+    an existing incident id. If fewer eligible windows exist than requested, fewer
+    controls are returned.
+    """
+    carts = sorted((e.ts, e.session_hash) for e in events
+                   if e.route == RESERVE_ROUTE and e.session_hash is not None)
+    cart_ts = [t for t, _ in carts]
+    finding_ts = sorted(f.ts for f in findings)
+    flagged_by_ts = sorted(findings, key=lambda f: f.ts)
+    candidates = []
+    for t in sorted(set(cart_ts)):
+        lo, hi = bisect.bisect_left(cart_ts, t), bisect.bisect_left(cart_ts, t + window_s)
+        members = sorted({h for _, h in carts[lo:hi]})
+        flo = bisect.bisect_left(finding_ts, t)
+        fhi = bisect.bisect_left(finding_ts, t + window_s)
+        candidates.append((t, members, [f.finding_id for f in flagged_by_ts[flo:fhi]]))
+    mixed = [c for c in candidates if c[2]]
+    human = [c for c in candidates if not c[2]]
+    rng.shuffle(mixed)
+    rng.shuffle(human)
+    pool = sorted(severity)
+    used_ids = {i["incident_id"] for i in existing}
+    chosen: list[dict] = []
+    starts: list[float] = []
+
+    def take(candidates_, want: int) -> None:
+        got = 0
+        for t, members, fids in candidates_:
+            if got >= want:
+                return
+            if any(abs(t - s) < window_s for s in starts):
+                continue
+            rule_id = rng.choice(pool)
+            inc = _make("control", seed, rule_id, severity[rule_id], t, window_s, members,
+                        max_sessions, fids)
+            if inc["incident_id"] in used_ids:
+                continue
+            used_ids.add(inc["incident_id"])
+            starts.append(t)
+            chosen.append(inc)
+            got += 1
+
+    take(mixed, round(n_controls * MIXED_FRACTION))
+    take(human, n_controls - len(chosen))
+    take(mixed, n_controls - len(chosen))
+    return chosen
 
 
 def build_incidents(findings: list[Finding], events: list[Event], *, window_s: int = 300,
@@ -79,27 +125,13 @@ def build_incidents(findings: list[Finding], events: list[Event], *, window_s: i
 
     n_controls = round(controls_per_rule_incident * len(incidents))
     if n_controls and events and severity:
-        origin = min(e.ts for e in events)
-        flagged: dict[int, list[Finding]] = {}
-        for f in findings:
-            flagged.setdefault(int((f.ts - origin) // window_s), []).append(f)
-        buckets = _reserving_by_window(events, origin, window_s)
-        human = sorted(i for i in buckets if i not in flagged)
-        mixed = sorted(i for i in buckets if i in flagged)
-        n_mixed = min(len(mixed), round(n_controls * MIXED_FRACTION))
-        picks = rng.sample(mixed, n_mixed)
-        n_human = min(len(human), n_controls - n_mixed)
-        picks += rng.sample(human, n_human)
-        spare = [i for i in mixed if i not in picks]
-        picks += rng.sample(spare, min(len(spare), n_controls - len(picks)))
-        pool = sorted(severity)
-        for idx in sorted(picks):
-            rule_id = rng.choice(pool)
-            incidents.append(_make("control", seed, rule_id, severity[rule_id],
-                                   origin + idx * window_s, window_s, list(buckets[idx]),
-                                   max_sessions, [f.finding_id for f in flagged.get(idx, [])]))
+        incidents.extend(_controls(findings, events, incidents, severity, n_controls,
+                                   window_s, max_sessions, seed, rng))
 
     incidents.sort(key=lambda i: (i["window"]["start"], i["incident_id"]))
+    ids = [i["incident_id"] for i in incidents]
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate incident_id")
     return incidents
 
 
