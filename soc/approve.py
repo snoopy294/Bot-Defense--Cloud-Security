@@ -152,12 +152,14 @@ def decide(reports_dir: Path, decisions_path: Path, *, prompt: Callable[[dict], 
     return written
 
 
-def resolve_operator(sts=None) -> str:
-    """Caller ARN from STS; 'unknown' if boto3, credentials or network fail."""
+def resolve_operator(sts=None, profile: str | None = None) -> str:
+    """Caller ARN from STS (optionally through a named AWS profile); 'unknown' if boto3,
+    credentials or network fail."""
     try:
         if sts is None:
             import boto3  # lazy: tests and offline use never need it
-            sts = boto3.client("sts")
+            session = boto3.Session(profile_name=profile) if profile else boto3
+            sts = session.client("sts")
         arn = sts.get_caller_identity()["Arn"]
         return sanitize(arn, 300) or "unknown"
     except Exception:
@@ -173,12 +175,23 @@ def main(argv=None) -> int:
     p.add_argument("reports_dir", type=Path)
     p.add_argument("--decisions", type=Path, default=None,
                    help="default: <reports dir>/decisions.jsonl (append-only)")
+    p.add_argument("--profile", help="AWS profile whose STS identity is recorded as the operator")
+    p.add_argument("--allow-unknown-operator", action="store_true",
+                   help="record decisions even when the STS identity cannot be resolved")
     args = p.parse_args(argv)
     for st in (sys.stdout, sys.stderr):
         if hasattr(st, "reconfigure"):
             st.reconfigure(errors="replace")
+    operator = resolve_operator(profile=args.profile)
+    if operator == "unknown":
+        if not args.allow_unknown_operator:
+            p.error("cannot resolve the operator from STS: pass --profile <operator profile> (or "
+                    "run under Invoke-WithBotdefCredentials); --allow-unknown-operator records "
+                    "'unknown' instead")
+        print("warning: operator identity unresolved; decisions are recorded as 'unknown'",
+              file=sys.stderr)
     dec = args.decisions or args.reports_dir / "decisions.jsonl"
-    n = decide(args.reports_dir, dec, prompt=ask, operator=resolve_operator(),
+    n = decide(args.reports_dir, dec, prompt=ask, operator=operator,
                now=_utcnow)
     print(f"{n} decision(s) recorded in {dec} (recorded only; nothing is applied)")
     return 0

@@ -4,6 +4,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from soc import approve
 from soc.approve import decide, render_report, sanitize
 
@@ -171,3 +173,19 @@ def test_deeply_nested_report_line_skipped(tmp_path):
         (("[" * 100000) + "\n" + good + "\n").encode())
     dec = tmp_path / "decisions.jsonl"
     assert decide(tmp_path, dec, prompt=answers("a"), operator="op", now=NOW) == 1
+
+
+def test_cli_refuses_unknown_operator_and_passes_profile(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(approve, "resolve_operator",
+                        lambda sts=None, profile=None: (seen.append(profile), "unknown")[1])
+    monkeypatch.setattr(approve, "decide", lambda *a, **k: 0)
+    with pytest.raises(SystemExit):
+        approve.main([str(tmp_path), "--profile", "botdef"])
+    assert seen == ["botdef"]
+    assert approve.main([str(tmp_path), "--allow-unknown-operator"]) == 0
+    got = {}
+    monkeypatch.setattr(approve, "resolve_operator", lambda sts=None, profile=None: "arn:aws:sts::1:x")
+    monkeypatch.setattr(approve, "decide", lambda *a, **k: got.update(k) or 0)
+    assert approve.main([str(tmp_path), "--profile", "botdef"]) == 0
+    assert got["operator"] == "arn:aws:sts::1:x"
