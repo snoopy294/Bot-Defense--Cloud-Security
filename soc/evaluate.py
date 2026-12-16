@@ -109,7 +109,10 @@ def render_markdown(report: dict) -> str:
 def _rules(args, parser) -> int:
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("output directory must be empty")
-    events = load_raw(args.raw)
+    try:
+        events = load_raw(args.raw)
+    except ValueError as exc:
+        parser.error(str(exc))
     findings = [f for rule in RULES.values() for f in rule(events)]
     report = {"rules": score_rules(findings, events, load_truth(args.joins)),
               "raw": str(args.raw), "joins": [str(j) for j in args.joins]}

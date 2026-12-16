@@ -573,6 +573,9 @@ each drop split the 9.00 USD equally over the remaining runs:
 4. lower `--max-tool-calls` to 6 for every remaining run, then to 4 (recompute `E`);
 5. analyze only the first `K` incidents of the window in file order (time order),
    `K = floor(3.00 / E)` at `T = 4`, with the same `--limit K` for all three primaries.
+   Reaching this step cuts coverage: the first `K` incidents may contain only the first few
+   payloads and goals. Record in `bulk-plan.txt` which payload ids and goals the `K` incidents
+   contain, and state that coverage limit in the write-up.
 
 Primary runs (`naive-1`, `marked-1`, `full-1`) are never dropped. Write the filled worksheet (`N`,
 prices, `E`, the step reached, the budgets) to `experiment/results/$date/bulk-plan.txt` before the

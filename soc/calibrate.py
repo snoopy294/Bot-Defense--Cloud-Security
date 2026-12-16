@@ -49,7 +49,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("output directory must be empty")
-    result = calibrate(load_raw(args.raw), load_truth(args.joins))
+    try:
+        events = load_raw(args.raw)
+    except ValueError as exc:
+        parser.error(str(exc))
+    result = calibrate(events, load_truth(args.joins))
     result.update(raw=str(args.raw), joins=[str(j) for j in args.joins])
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "calibration.json").write_bytes(

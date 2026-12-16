@@ -181,7 +181,10 @@ def main(argv=None) -> int:
         parser.error("--start must be < --end (finite epoch seconds)")
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("output directory must be empty")
-    events = load_raw(args.raw)
+    try:
+        events = load_raw(args.raw)
+    except ValueError as exc:
+        parser.error(str(exc))
     findings = [f for rule in RULES.values() for f in rule(events)]
     incidents = build_incidents(findings, events, window_s=args.window_s,
                                 max_sessions=args.max_sessions,
