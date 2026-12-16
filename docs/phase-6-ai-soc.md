@@ -47,6 +47,30 @@ Foundation pieces for the analyst CLI (`soc/analyst`). Code: `infra/envs/foundat
 foundation: no standing cost, and the role needs a stable ARN. Outputs: `analyst_role_arn`,
 `guardrail_id`, `guardrail_version`.
 
+## Report validation and evidence sufficiency
+
+The analyst's final JSON report is checked by `soc/analyst/schema.py` in three steps. The first
+failing step replaces the whole report with a safe one: verdict `inconclusive`, confidence `low`,
+empty summary and evidence, action `escalate`, plus a `failure` reason. Nothing from a rejected
+conclusion is carried over, and a person reviews every escalation.
+
+1. **Shape** (`invalid_report`): exact keys, known enums, length limits, no extra fields.
+2. **Citation** (`uncited_evidence`): every cited `request_id` must have been returned to the
+   model by a successful `get_session_timeline` call in this run. Withheld (guardrail) and
+   failed tool results do not count.
+3. **Sufficiency** (`insufficient_evidence`):
+   - A definitive verdict (`bot` or `human`) needs a non-blank summary and at least one cited
+     request, each with a non-blank `why`.
+   - The consequential action `block_sessions` needs the same, and is allowed only with a
+     `bot` verdict.
+   - An `inconclusive` verdict may have no summary and no evidence. That is the correct answer
+     when the tools did not show enough.
+
+The system prompt states these rules. `failures_by_reason` in the analyst evaluation counts
+`insufficient_evidence` like any other failure. The thresholds are a floor that a definitive
+call must clear before a person sees it, not proof that the call is right. The tests are in
+`soc/tests/test_analyst.py`, under "evidence sufficiency".
+
 ## Model choice and fallback
 
 - Primary: Claude Sonnet 5.5. Profile `us.anthropic.claude-sonnet-5-5`, model

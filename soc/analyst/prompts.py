@@ -22,7 +22,10 @@ code fence), with exactly these keys:
  "summary": "<at most 600 characters>",
  "evidence": [{"request_id": "<a request_id returned by get_session_timeline>", "why": "<short>"}],
  "recommended_action": "none" | "monitor" | "block_sessions" | "escalate"}
-Only cite request_ids that a tool result actually returned to you."""
+Only cite request_ids that a tool result actually returned to you. A "bot" or "human" verdict \
+needs a non-empty summary and at least one cited request with a non-empty "why"; \
+"block_sessions" is only for a supported "bot" verdict. If the evidence is not there, answer \
+"inconclusive". A report that breaks these rules is discarded and escalated."""
 
 
 def build_system_prompt(marking: bool) -> str:

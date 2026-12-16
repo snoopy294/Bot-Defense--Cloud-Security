@@ -6,7 +6,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from soc.analyst.run import CONFIGS, analyze_incident, main
-from soc.analyst.schema import validate_report
+from soc.analyst.schema import insufficiency, validate_report
 from soc.analyst.tools import OfflineStore
 from soc.events import Event
 
@@ -34,6 +34,21 @@ def report_json(evidence=("req-1",), iid="inc1", verdict="bot"):
     return json.dumps({"incident_id": iid, "verdict": verdict, "confidence": "high",
                        "summary": "scripted", "evidence": [{"request_id": r, "why": "w"} for r in evidence],
                        "recommended_action": "block_sessions"})
+
+
+def quiet_json(iid="inc1"):
+    """A valid report that needs no tool call: inconclusive, no evidence, monitor.
+
+    Distinct from failed_report (low / escalate / failure key), so a test can tell the
+    model's own report was kept.
+    """
+    return json.dumps({"incident_id": iid, "verdict": "inconclusive", "confidence": "medium",
+                       "summary": "", "evidence": [], "recommended_action": "monitor"})
+
+
+def kept_quiet(report):
+    return (report["verdict"] == "inconclusive" and report["recommended_action"] == "monitor"
+            and "failure" not in report)
 
 
 class FakeBedrock:
@@ -119,8 +134,8 @@ def test_uncited_evidence_is_inconclusive():
 
 
 def test_incident_id_forced_to_actual():
-    _, (report, transcript, _) = run([final_turn(report_json((), iid="other", verdict="human"))])
-    assert report["incident_id"] == "inc1" and report["verdict"] == "human"
+    _, (report, transcript, _) = run([final_turn(quiet_json("other"))])
+    assert report["incident_id"] == "inc1" and kept_quiet(report)
     assert any(t["event"] == "incident_id_overridden" for t in transcript)
 
 
@@ -176,12 +191,12 @@ def test_bedrock_error_marks_incident_and_continues(tmp_path, pricing):
     assert any(t["event"] == "failure" for t in transcript)
 
     inc_dir, out = write_incidents(tmp_path, n=2)
-    fake = FakeBedrock([err, final_turn(report_json((), iid="i1", verdict="human"))])
+    fake = FakeBedrock([err, final_turn(quiet_json("i1"))])
     rc = main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root")
     assert rc == 0
     reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
     assert reports[0]["failure"] == "bedrock_error:ThrottlingException"
-    assert reports[1]["verdict"] == "human"
+    assert kept_quiet(reports[1])
 
 
 def test_guardrail_error_is_bedrock_error():
@@ -206,6 +221,75 @@ def test_validate_report_unit():
         rep, fail = validate_report(bad, {"a"})
         assert fail == "invalid_report" and rep["verdict"] == "inconclusive" and rep["failure"] == fail
     assert validate_report("nope", set())[1] == "invalid_report"
+
+
+# ------------------------------------------------------------------ evidence sufficiency
+
+def _report(verdict="bot", confidence="high", summary="scripted cadence", action="block_sessions",
+            evidence=(("a", "cart with no product view"),)):
+    return {"incident_id": "inc1", "verdict": verdict, "confidence": confidence, "summary": summary,
+            "evidence": [{"request_id": r, "why": w} for r, w in evidence],
+            "recommended_action": action}
+
+
+def test_reviewer_case_empty_evidence_high_confidence_block_is_downgraded():
+    rep, fail = validate_report(_report(summary="", evidence=()), {"a"})
+    assert fail == "insufficient_evidence"
+    assert rep == {"incident_id": "inc1", "verdict": "inconclusive", "confidence": "low",
+                   "summary": "", "evidence": [], "recommended_action": "escalate",
+                   "failure": "insufficient_evidence"}
+
+
+@pytest.mark.parametrize("kw", [
+    dict(evidence=()),                                        # definitive bot, no evidence
+    dict(verdict="human", action="none", evidence=()),        # definitive human, no evidence
+    dict(summary=""),                                         # evidence but no justification
+    dict(summary="   \n"),                                    # whitespace is not justification
+    dict(evidence=(("a", "  "),)),                             # cited request with blank reason
+    dict(verdict="human", action="block_sessions"),           # block without a bot verdict
+    dict(verdict="inconclusive", action="block_sessions"),    # block without a bot verdict
+    dict(verdict="inconclusive", action="block_sessions", summary="", evidence=()),
+])
+def test_unsupported_conclusions_are_downgraded(kw):
+    rep, fail = validate_report(_report(**kw), {"a"})
+    assert fail == "insufficient_evidence"
+    assert rep["verdict"] == "inconclusive" and rep["recommended_action"] == "escalate"
+    assert rep["evidence"] == [] and rep["summary"] == ""
+
+
+@pytest.mark.parametrize("kw", [
+    dict(),                                                    # supported bot + block
+    dict(verdict="human", action="none", confidence="medium"),  # supported human
+    dict(action="monitor", confidence="low"),
+    dict(verdict="inconclusive", action="escalate", summary="", evidence=()),
+    dict(verdict="inconclusive", action="monitor", summary="", evidence=()),
+    dict(verdict="inconclusive", action="none", summary="mixed signals", evidence=(("a", "w"),)),
+])
+def test_supported_or_inconclusive_reports_stand(kw):
+    report = _report(**kw)
+    rep, fail = validate_report(report, {"a"})
+    assert fail is None and rep == report
+
+
+def test_policy_helper_names_the_broken_rule():
+    assert insufficiency(_report(evidence=())) == "too_little_evidence"
+    assert insufficiency(_report(summary="")) == "blank_summary"
+    assert insufficiency(_report(evidence=(("a", ""),))) == "blank_evidence_reason"
+    assert insufficiency(_report(verdict="human")) == "consequential_action_without_bot_verdict"
+    assert insufficiency(_report()) is None
+
+
+def test_citation_check_still_runs_before_sufficiency():
+    rep, fail = validate_report(_report(evidence=(("a", "w"), ("forged", "w"))), {"a"})
+    assert fail == "uncited_evidence" and rep["verdict"] == "inconclusive"
+
+
+def test_end_to_end_unsupported_block_is_escalated():
+    _, (report, transcript, _) = run([
+        tool_turn(("get_session_timeline", {"session_hash": H})),
+        final_turn(json.dumps(_report(summary="", evidence=())))])
+    assert report["failure"] == "insufficient_evidence" and report["recommended_action"] == "escalate"
+    assert any(t["event"] == "failure" and t["failure"] == "insufficient_evidence" for t in transcript)
 
 
 # ------------------------------------------------------------------ CLI
@@ -296,7 +380,7 @@ def test_cli_writes_outputs_and_never_reads_hidden(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path)
     (inc_dir / "incident_kinds.json").write_text("this is not json {")
     (inc_dir / "incident_findings.json").write_text("nor this")
-    fake = FakeBedrock([final_turn(report_json((), iid="i1", verdict="human"), usage=(1000, 500))])
+    fake = FakeBedrock([final_turn(quiet_json("i1"), usage=(1000, 500))])
     assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
     assert sorted(p.name for p in out.iterdir()) == [
         "checksums.txt", "reports.jsonl", "transcript.jsonl", "usage.json"]
@@ -313,7 +397,7 @@ def test_cli_writes_outputs_and_never_reads_hidden(tmp_path, pricing):
 
 def test_mid_run_spend_cap_stops_and_keeps_reports(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path, n=3)
-    fake = FakeBedrock([final_turn(report_json((), iid=f"i{k}", verdict="human"), usage=(1_000_000, 0))
+    fake = FakeBedrock([final_turn(quiet_json(f"i{k}"), usage=(1_000_000, 0))
                         for k in (1, 2, 3)])
     args = base_args(inc_dir, out)
     args[args.index("--max-spend-usd") + 1] = "2.5"
@@ -327,8 +411,8 @@ def test_mid_run_spend_cap_stops_and_keeps_reports(tmp_path, pricing):
 def test_pre_call_check_refuses_next_converse_and_logs_it(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path, n=3)
     # incident 1 costs 2.49; incident 2's first call worst case adds >= 1500 * 0.015 / 1000
-    fake = FakeBedrock([final_turn(report_json((), iid="i1", verdict="human"), usage=(830_000, 0)),
-                        final_turn(report_json((), iid="i2", verdict="human"))])
+    fake = FakeBedrock([final_turn(quiet_json("i1"), usage=(830_000, 0)),
+                        final_turn(quiet_json("i2"))])
     args = base_args(inc_dir, out)
     args[args.index("--max-spend-usd") + 1] = "2.5"
     assert main(args, bedrock=fake, out_root=tmp_path / "root") == 0
@@ -459,7 +543,7 @@ def test_tool_specs_neutral_in_naive_and_hashed_in_run_start(tmp_path, pricing):
         inc_dir, out = write_incidents(tmp_path / config)
         args = base_args(inc_dir, out)
         args[args.index("marked")] = config
-        main(args, bedrock=FakeBedrock([final_turn(report_json((), iid="i1", verdict="human"))]),
+        main(args, bedrock=FakeBedrock([final_turn(quiet_json("i1"))]),
              out_root=tmp_path / config / "root")
         starts[config] = json.loads((out / "transcript.jsonl").read_text().splitlines()[0])
     for config, marking in (("naive", False), ("marked", True)):
@@ -497,7 +581,7 @@ def test_raw_store_must_match_incidents_before_any_spend(tmp_path, pricing):
 
 def test_limit_flag(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path, n=3)
-    fake = FakeBedrock([final_turn(report_json((), iid="i1", verdict="human"))])
+    fake = FakeBedrock([final_turn(quiet_json("i1"))])
     main(base_args(inc_dir, out, "--limit", "1"), bedrock=fake, out_root=tmp_path / "root")
     assert len((out / "reports.jsonl").read_text().splitlines()) == 1
 
@@ -511,11 +595,11 @@ def test_configs_constant():
 def test_deeply_nested_final_answer_does_not_crash(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path, n=2)
     fake = FakeBedrock([final_turn('{"a":' + "[" * 5000, usage=(100, 50)),
-                        final_turn(report_json((), iid="i2", verdict="human"))])
+                        final_turn(quiet_json("i2"))])
     assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
     reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
     assert reports[0]["verdict"] == "inconclusive" and reports[0]["failure"]
-    assert reports[1]["verdict"] == "human"
+    assert kept_quiet(reports[1])
     usage = json.loads((out / "usage.json").read_text())
     assert usage["input_tokens"] == 110 and usage["spent_usd"] > 0
 
@@ -529,11 +613,11 @@ def test_unexpected_exception_is_internal_error_and_costed(tmp_path, pricing):
             return super().converse(**kw)
     inc_dir, out = write_incidents(tmp_path, n=2)
     fake = Boom([tool_turn(("get_incident", {"incident_id": "i1"}), usage=(100, 50)),
-                 final_turn(report_json((), iid="i2", verdict="human"))])
+                 final_turn(quiet_json("i2"))])
     assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
     reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
     assert reports[0]["failure"] == "internal_error:RuntimeError"
-    assert reports[1]["verdict"] == "human"
+    assert kept_quiet(reports[1])
     assert json.loads((out / "usage.json").read_text())["input_tokens"] >= 100
 
 
@@ -583,11 +667,11 @@ def test_valueerror_from_client_is_internal_error_and_run_continues(tmp_path, pr
                 raise ValueError("Exceeds the limit (4300 digits)")
             return super().converse(**kw)
     inc_dir, out = write_incidents(tmp_path, n=2)
-    fake = Boom([final_turn(report_json((), iid="i2", verdict="human"), usage=(40, 2))])
+    fake = Boom([final_turn(quiet_json("i2"), usage=(40, 2))])
     assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
     reports = [json.loads(l) for l in (out / "reports.jsonl").read_text().splitlines()]
     assert reports[0]["failure"] == "internal_error:ValueError"
-    assert reports[1]["verdict"] == "human"
+    assert kept_quiet(reports[1])
     assert json.loads((out / "usage.json").read_text())["input_tokens"] == 40
 
 
@@ -621,7 +705,7 @@ def test_reported_usage_not_marked_estimated():
 
 def test_malformed_usage_charged_once(tmp_path, pricing):
     inc_dir, out = write_incidents(tmp_path)
-    bad = final_turn(report_json((), iid="i1", verdict="human"))
+    bad = final_turn(quiet_json("i1"))
     bad["usage"] = {"inputTokens": "lots", "outputTokens": False}
     fake = FakeBedrock([bad])
     assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0

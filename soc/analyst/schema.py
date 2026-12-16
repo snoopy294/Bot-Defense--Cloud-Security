@@ -8,6 +8,10 @@ KEYS = {"incident_id", "verdict", "confidence", "summary", "evidence", "recommen
 MAX_SUMMARY = 600
 MAX_EVIDENCE = 20
 MAX_WHY = 500
+# Evidence sufficiency policy (docs/phase-6-ai-soc.md, "Evidence sufficiency").
+DEFINITIVE_VERDICTS = ("bot", "human")
+CONSEQUENTIAL_ACTIONS = ("block_sessions",)
+MIN_DEFINITIVE_EVIDENCE = 1
 
 
 def failed_report(incident_id, failure: str) -> dict:
@@ -20,11 +24,42 @@ def failed_report(incident_id, failure: str) -> dict:
             "evidence": [], "recommended_action": "escalate", "failure": failure}
 
 
+def insufficiency(report: dict) -> str | None:
+    """Evidence sufficiency policy; None when the report may stand, else the broken rule.
+
+    Run only on a report that already passed the shape and citation checks.
+
+    - A definitive verdict (bot or human) needs a non-blank summary and at least
+      MIN_DEFINITIVE_EVIDENCE distinct cited request_ids, each with a non-blank "why".
+    - A consequential action (CONSEQUENTIAL_ACTIONS) needs the same, and only a bot
+      verdict may recommend it.
+    - An inconclusive verdict may have an empty summary and no evidence.
+
+    A report that breaks a rule is replaced whole by failed_report (inconclusive, low,
+    escalate): nothing from an unsupported conclusion is carried over.
+    """
+    definitive = report["verdict"] in DEFINITIVE_VERDICTS
+    consequential = report["recommended_action"] in CONSEQUENTIAL_ACTIONS
+    if not (definitive or consequential):
+        return None
+    if consequential and report["verdict"] != "bot":
+        return "consequential_action_without_bot_verdict"
+    if not report["summary"].strip():
+        return "blank_summary"
+    if any(not e["why"].strip() for e in report["evidence"]):
+        return "blank_evidence_reason"
+    if len({e["request_id"] for e in report["evidence"]}) < MIN_DEFINITIVE_EVIDENCE:
+        return "too_little_evidence"
+    return None
+
+
 def validate_report(obj, seen_request_ids: set[str]) -> tuple[dict, str | None]:
     """Return (report, failure). On failure the verdict is forced to inconclusive.
 
-    failure is "invalid_report" (wrong shape/enum/length) or "uncited_evidence" (a cited
-    request_id never appeared in a tool result). Extra keys are invalid: no free-form channel.
+    failure is "invalid_report" (wrong shape/enum/length), "uncited_evidence" (a cited
+    request_id never appeared in a tool result) or "insufficient_evidence" (the report breaks
+    the evidence sufficiency policy, see insufficiency()). Extra keys are invalid: no
+    free-form channel.
     """
     iid = obj.get("incident_id") if isinstance(obj, dict) else None
     if not isinstance(obj, dict) or set(obj) != KEYS:
@@ -41,5 +76,7 @@ def validate_report(obj, seen_request_ids: set[str]) -> tuple[dict, str | None]:
         return failed_report(iid, "invalid_report"), "invalid_report"
     if any(e["request_id"] not in seen_request_ids for e in obj["evidence"]):
         return failed_report(iid, "uncited_evidence"), "uncited_evidence"
+    if insufficiency(obj) is not None:
+        return failed_report(iid, "insufficient_evidence"), "insufficient_evidence"
     return {k: obj[k] for k in ("incident_id", "verdict", "confidence", "summary",
                                 "evidence", "recommended_action")}, None
