@@ -77,6 +77,14 @@ class GeneratorTests(unittest.TestCase):
             self.assertTrue(requests)
             self.assertTrue(all("label" not in r and "scenario" not in r and "cookie" not in r for r in requests))
 
+    def test_outputs_use_lf_on_every_platform(self):
+        # Canonical LF: the same seed gives the same bytes and hashes on Windows and Linux.
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "run"
+            generate(out, fixture=True, seed=42)
+            for name in ("manifest.json", "labels.jsonl", "requests.jsonl"):
+                self.assertNotIn(b"\r", (out / name).read_bytes(), name)
+
     def test_request_budget(self):
         with tempfile.TemporaryDirectory() as temp:
             manifest = generate(Path(temp), fixture=True, max_requests=3)

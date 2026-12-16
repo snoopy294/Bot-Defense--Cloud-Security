@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -22,6 +23,36 @@ class EvaluationTests(unittest.TestCase):
             samples, _ = load_samples([data])
             self.assertTrue(all(0 <= probability(model, s["x"]) <= 1 for s in samples))
             self.assertIn("SYNTHETIC FIXTURE", (output / "report.md").read_text())
+
+    def test_fixture_report_is_byte_identical_across_platforms(self):
+        # LF-only outputs: this hash is the one an independent Linux run produced. The
+        # pre-LF Windows hash (912afeca...) is kept, with an explanation, in
+        # docs/detection-results-2026-12-16.md.
+        with tempfile.TemporaryDirectory() as temp:
+            data, output = Path(temp) / "data", Path(temp) / "report"
+            generate(data, fixture=True, seed=42)
+            evaluate([data], output)
+            for name in ("report.json", "report.md", "model.json"):
+                self.assertNotIn(b"\r", (output / name).read_bytes(), name)
+            self.assertEqual(hashlib.sha256((output / "report.json").read_bytes()).hexdigest(),
+                             "52a64089342279e1a2e6e8d2ee2ac6f4b5202c2aaa208395dcae8213ecf3f5fe")
+
+    def test_historical_crlf_inputs_still_verify(self):
+        # Runs written before canonical LF have CRLF JSONL and manifest hashes over those
+        # bytes. They must still verify and load to the same samples.
+        with tempfile.TemporaryDirectory() as temp:
+            lf, crlf = Path(temp) / "lf", Path(temp) / "crlf"
+            generate(lf, fixture=True, seed=42)
+            crlf.mkdir()
+            manifest = json.loads((lf / "manifest.json").read_text(encoding="utf-8"))
+            for name in ("requests.jsonl", "labels.jsonl"):
+                data = (lf / name).read_bytes().replace(b"\n", b"\r\n")
+                (crlf / name).write_bytes(data)
+                manifest["sha256"][name] = hashlib.sha256(data).hexdigest()
+            (crlf / "manifest.json").write_bytes(
+                (json.dumps(manifest, indent=2, sort_keys=True) + "\n").replace("\n", "\r\n").encode())
+            self.assertEqual([s["x"] for s in load_samples([crlf])[0]],
+                             [s["x"] for s in load_samples([lf])[0]])
 
     def test_feature_allowlist_ignores_ground_truth_identifiers_and_outcomes(self):
         events = [{"route": "/products", "timestamp_seconds": 1, "status": 200},

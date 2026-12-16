@@ -72,7 +72,7 @@ def session_uuid(rng: random.Random) -> str:
 
 
 def write_jsonl(path: Path, rows: list[dict]) -> None:
-    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
+    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8", newline="\n")
 
 
 
@@ -252,7 +252,7 @@ def generate(output: Path, *, seed: int = 42, runs: int = 4, sessions: int = 6,
     if corpus:  # level 5 only, so levels 0-4 keep their exact manifest bytes
         manifest["payload_offset"] = payload_offset
         manifest["payload_ids_used"] = [l["payload_id"] for l in labels if l["payload_id"]]
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
 

@@ -121,11 +121,32 @@ by the evaluator before feature extraction), first 16 hex digits:
 | 2026-12-07-baseline-L4b | 12/12 | `a0a0218f44bbb60a` | `1dc9e01a40e512bf` |
 | fixture (seed 42) | 12/12 | `c6688ec76caf295e` | `356be8224567f100` |
 
-`report.json` SHA-256, which two independent runs reproduced byte for byte:
+`report.json` SHA-256 as originally published, from Windows, which two independent runs
+reproduced byte for byte:
 
 - fixture: `912afecac50bd85db4fe82514e6c7aaccc67a74561eef1766f5d1454b6e3b08d`
 - 2026-12-11 baseline: `afe95f2628c59aef0723de796769b3a48c129099a68276de81f8d796d404ecaf`
 - 2026-12-07 baseline: `77c2c81fcfe8f4e6554be1fba38ba5044cba60fe99e0318b7114d155e599b147`
+
+### Line endings and cross-platform hashes
+
+The values above, and the fixture row of the table, were produced before outputs had a fixed
+line ending. Python's text writer then wrote CRLF on Windows and LF on Linux, so the same
+seed gave different bytes. An independent Linux reproduction got the same fixture metrics
+with report hash `52a64089…f3f5fe`. The difference was confirmed to be CRLF versus LF only.
+
+`adversary.generate` and `detection.evaluate` now write LF on every platform. Historical
+runs are not rewritten. Their manifests hash the CRLF bytes on disk, and the evaluator still
+verifies and reads them. No metric changed. Regenerated on Windows after the change, all
+three reports parse to the same JSON as before, except the fixture's input checksums. With
+LF converted back to CRLF, the two live reports reproduce the original hashes above byte for
+byte. Canonical (LF) `report.json` SHA-256 for new runs:
+
+- fixture (inputs now LF too, so input checksums change: `requests.jsonl` `7c8932abf4356dc3`,
+  `labels.jsonl` `fef1b895b151ee5f`): `52a64089342279e1a2e6e8d2ee2ac6f4b5202c2aaa208395dcae8213ecf3f5fe`,
+  identical to the Linux reproduction and pinned in `detection/tests/test_evaluate.py`
+- 2026-12-11 baseline (historical CRLF inputs): `f744b7927c893467ec6e7f009b7495317f4e3315484aa91e2417b075b4863d71`
+- 2026-12-07 baseline (historical CRLF inputs): `2fcbb2e24983c521b4dece8640f621ff60dd43fb6105737fee618745ff0bdd8c`
 
 ## Reproduce
 
