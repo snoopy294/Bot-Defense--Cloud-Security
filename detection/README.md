@@ -40,6 +40,9 @@ Generated reports are ignored by Git. Synthetic fixtures test reproducibility an
 even perfect fixture scores do not prove real-world bot detection. Live outputs are
 client-observed results and need correlation against WAF/application logs. The two scripted
 behaviors are deliberately simple, checkout results depend on seeded stock, and this model
-sees complete histories rather than detecting actors early. Collect baseline and enforced-WAF
-runs, additional benign/bot strategies, and a time-held-out evaluation before publishing
-defense-effectiveness claims or enabling automated blocking.
+sees complete histories rather than detecting actors early. Additional benign/bot strategies,
+a held-out-strategy test and a time-held-out evaluation are still needed before any
+defense-effectiveness claim or automated blocking.
+
+Results on the fixture and the December live baselines:
+[docs/detection-results-2026-12-16.md](../docs/detection-results-2026-12-16.md).

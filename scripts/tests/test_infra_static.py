@@ -130,10 +130,17 @@ def test_state_locking_uses_s3_lock_files():
     assert "dynamodb_table" not in deploy and "LOCK_TABLE" not in deploy
     outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
     assert "use_lockfile   = true" in outputs and "dynamodb" not in outputs
-    # The deploy role may write the dev lock file, and nothing else beside the dev state.
-    state = [s for s in _policy_statements("infra/envs/foundation/main.tf", "deploy") if '"s3:PutObject"' in s]
-    keys = set(re.findall(r'"\$\{local\.state_bucket_arn\}/([^"]+)"', state[0]))
+    assert "lock table" not in (ROOT / "README.md").read_text(encoding="utf-8").lower()
+    statements = _policy_statements("infra/envs/foundation/main.tf", "deploy")
+    deletes = [s for s in statements if '"s3:DeleteObject"' in s]
+    assert len(deletes) == 1
+    state = "\n".join(s for s in statements if '"s3:PutObject"' in s)
+    keys = set(re.findall(r'"\$\{local\.state_bucket_arn\}/([^"]+)"', state))
     assert keys == {"envs/dev/terraform.tfstate", "envs/dev/terraform.tfstate.tflock"}, keys
+    prefix = r'resources\s*=\s*\[\s*"\$\{local\.state_bucket_arn\}/envs/dev/terraform\.tfstate'
+    assert re.search(prefix + r'\.tflock"\s*\]', deletes[0])
+    assert any(re.search(prefix + r'"\s*\]', s) and
+               re.search(r'actions\s*=\s*\["s3:GetObject", "s3:PutObject"\]', s) for s in statements)
 
 
 def _variable_block(path: str, name: str) -> str:
@@ -328,9 +335,19 @@ def test_deploy_policy_scoping():
     services = set(re.findall(r'"([a-z]+\.amazonaws\.com)"', passrole[0]))
     assert services == {"lambda.amazonaws.com", "firehose.amazonaws.com", "logs.amazonaws.com"}, services
     text = "\n".join(statements)
-    # (c) state objects: the dev state key only.
+    # (c) Both dev objects need writes, but only the lock can be deleted.
     state = [s for s in statements if '"s3:PutObject"' in s and "state_bucket_arn" in s]
-    assert len(state) == 1 and '"${local.state_bucket_arn}/envs/dev/terraform.tfstate"' in state[0]
+    key = "${local.state_bucket_arn}/envs/dev/terraform.tfstate"
+    grants = {}
+    for statement in state:
+        resource = re.search(r'resources\s*=\s*\[\s*"([^"]+)"\s*\]', statement)
+        assert resource, statement
+        grants[resource.group(1)] = set(re.findall(r'"(s3:[^"]+)"', statement))
+    assert len(state) == 2
+    assert grants == {
+        key: {"s3:GetObject", "s3:PutObject"},
+        key + ".tflock": {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
+    }
     assert '"${local.state_bucket_arn}/*"' not in text
 
     def writes(prefix):
@@ -407,6 +424,11 @@ def test_plan_role_is_read_only_and_main_only():
     denies = "\n".join(_policy_statements(path, "plan_permissions"))
     for action in ("ssm:GetParameter*", "dynamodb:Scan", "s3:GetObject*", "s3:PutObject", "kms:Encrypt"):
         assert f'"{action}"' in denies, action
+    log_actions = {"logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery",
+                   "logs:GetQueryResults", "logs:StartLiveTail", "logs:Unmask"}
+    assert any(re.search(r'effect\s*=\s*"Deny"', s) and re.search(r'resources\s*=\s*\["\*"\]', s)
+               and log_actions <= set(re.findall(r'"(logs:\w+)"', s))
+               for s in _policy_statements(path, "plan_permissions"))
     # The only allow beyond ReadOnlyAccess ∩ boundary: decrypting state with the state key.
     allows = [s for s in _policy_statements(path, "plan_permissions") if not re.search(r'effect\s*=\s*"Deny"', s)]
     assert len(allows) == 1 and 'resources = [var.state_kms_key_arn]' in allows[0], allows
@@ -420,3 +442,237 @@ def test_required_checks_run_on_every_pull_request():
     on_block = text.split("\njobs:", 1)[0]
     pr_trigger = on_block.split("\n  pull_request:", 1)[1]
     assert not re.search(r"^    (paths|paths-ignore|branches):", pr_trigger, re.M), pr_trigger
+
+ANALYST = "infra/envs/foundation/analyst.tf"
+
+
+def _analyst_text() -> str:
+    return (ROOT / ANALYST).read_text(encoding="utf-8")
+
+
+def test_analyst_role_trusts_only_operator_role():
+    trust = "\n".join(_policy_statements(ANALYST, "analyst_trust"))
+    assert re.search(r'actions\s*=\s*\["sts:AssumeRole"\]', trust), trust
+    assert re.search(r'type\s*=\s*"AWS"\s*\n\s*identifiers\s*=\s*\[local\.operator_role_arn\]', trust), trust
+    assert trust.count("principals") == 1 and '"*"' not in trust
+
+
+def test_analyst_role_has_no_shared_boundary():
+    role = _resource_block(ANALYST, "aws_iam_role", "analyst")
+    assert "local.analyst_role_name" in role
+    assert 'analyst_role_name = "botdef-analyst"' in _analyst_text()
+    assert not re.search(r"^\s*permissions_boundary\s*=", role, re.M)
+    assert "analyst_trust" in role
+
+
+def _analyst_actions() -> dict[str, list[str]]:
+    """The one action map (locals.analyst_actions) that feeds both the allows and the NotAction deny."""
+    text = _analyst_text()
+    block = _braced(text, text.index("analyst_actions = {"))
+    return {m.group(1): re.findall(r'"([a-z0-9-]+:[A-Za-z*]+)"', m.group(2))
+            for m in re.finditer(r"^\s*(\w+)\s*=\s*\[([^\]]*)\]", block, re.M)}
+
+
+def _stmt_actions(statement: str) -> list[str]:
+    """Actions of one statement, resolved through local.analyst_actions.<key> or a literal list."""
+    ref = re.search(r"(?:not_)?actions\s*=\s*local\.analyst_actions\.(\w+)", statement)
+    if ref:
+        return _analyst_actions()[ref.group(1)]
+    lines = re.search(r"(?:not_)?actions\s*=\s*\[([^\]]*)\]", statement, re.S)
+    return re.findall(r'"([a-z0-9-]+:[A-Za-z*]+)"', lines.group(1))
+
+
+def test_analyst_role_has_explicit_write_deny():
+    stmts = _policy_statements(ANALYST, "analyst_permissions")
+    denies = [s for s in stmts if re.search(r'effect\s*=\s*"Deny"', s)]
+    assert len(denies) == 2 and len(stmts) == 2, stmts
+    named = [s for s in denies if re.search(r"^\s*actions\s*=", s, re.M)][0]
+    assert set(_stmt_actions(named)) == {"wafv2:*", "iam:*", "lambda:*", "dynamodb:*", "s3:Delete*"}
+    # Everything the allow list does not name is denied, in every service (covers new bedrock verbs).
+    rest = [s for s in denies if re.search(r"^\s*not_actions\s*=", s, re.M)][0]
+    assert "not_actions = flatten(values(local.analyst_actions))" in rest
+    for s in denies:
+        assert re.search(r'resources\s*=\s*\["\*"\]', s) and "condition" not in s, s
+
+
+def test_analyst_allows_are_the_spec_list_only():
+    assert {k: sorted(v) for k, v in _analyst_actions().items()} == {
+        "athena": ["athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
+                   "athena:StartQueryExecution", "athena:StopQueryExecution"],
+        "glue_read": ["glue:GetDatabase", "glue:GetPartition", "glue:GetPartitions", "glue:GetTable"],
+        "bucket": ["s3:GetBucketLocation", "s3:ListBucket"],
+        "read_logs": ["s3:GetObject"],
+        "write_results": ["s3:AbortMultipartUpload", "s3:PutObject"],
+        "invoke": ["bedrock:InvokeModel"],
+        "guardrail": ["bedrock:ApplyGuardrail"],
+    }
+    allows = [s for s in _policy_statements(ANALYST, "analyst_allow")
+              if not re.search(r'effect\s*=\s*"Deny"', s)]
+    got = {}
+    for s in allows:
+        sid = re.search(r'sid\s*=\s*"(\w+)"', s).group(1)
+        res = re.search(r"resources\s*=\s*(.+?)(?:\n\s*(?:condition|\})|$)", s, re.S).group(1)
+        got[sid] = (sorted(_stmt_actions(s)), re.sub(r"\s+", " ", res.strip()))
+        assert '"*"' not in res, sid
+    bucket = "local.analyst_logs_bucket"
+    assert got == {
+        "AnalystAthenaQueries": (["athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup",
+                                  "athena:StartQueryExecution", "athena:StopQueryExecution"],
+                                 "[local.analyst_workgroup_arn]"),
+        "AnalystGlueRead": (["glue:GetDatabase", "glue:GetPartition", "glue:GetPartitions", "glue:GetTable"],
+                            '[ "arn:aws:glue:${var.region}:${local.account_id}:catalog", '
+                            '"arn:aws:glue:${var.region}:${local.account_id}:database/botdef_logs_dev", '
+                            '"arn:aws:glue:${var.region}:${local.account_id}:table/botdef_logs_dev/*", ]'),
+        "AnalystLogsBucket": (["s3:GetBucketLocation", "s3:ListBucket"], f"[{bucket}]"),
+        "AnalystReadLogs": (["s3:GetObject"],
+                            f'[ "${{{bucket}}}/apigw/*", "${{{bucket}}}/app/*", "${{{bucket}}}/waf/*", '
+                            f'"${{{bucket}}}/athena-results/*", ]'),
+        "AnalystWriteResults": (["s3:AbortMultipartUpload", "s3:PutObject"],
+                                f'["${{{bucket}}}/athena-results/*"]'),
+        "AnalystInvokeViaProfile": (["bedrock:InvokeModel"], "local.analyst_profile_arns"),
+        "AnalystInvokeModelOnlyViaProfile": (["bedrock:InvokeModel"], "local.analyst_model_arns"),
+        "AnalystApplyGuardrail": (["bedrock:ApplyGuardrail"], "[aws_bedrock_guardrail.analyst.guardrail_arn]"),
+    }, got
+    fm = [s for s in allows if "AnalystInvokeModelOnlyViaProfile" in s][0]
+    assert 'variable = "bedrock:InferenceProfileArn"' in fm and "local.analyst_profile_arns" in fm
+    assert "arn:aws:bedrock:us-*::foundation-model/${m.model_id}" in _analyst_text()
+
+
+def test_analyst_can_cancel_its_timed_out_queries():
+    # experiment/athena.py calls stop_query_execution on timeout; without the allow the NotAction
+    # deny would block it and the query would keep running.
+    assert "stop_query_execution" in Path("experiment/athena.py").read_text(encoding="utf-8")
+    assert "athena:StopQueryExecution" in _analyst_actions()["athena"]
+
+
+def test_boundary_still_denies_analyst_role_changes():
+    statements = _policy_statements("infra/envs/foundation/main.tf", "boundary")
+    assert any(re.search(r'effect\s*=\s*"Deny"', s) and re.search(r'actions\s*=\s*\["iam:\*"\]', s)
+               and "local.analyst_role_arn" in s for s in statements)
+
+
+def test_boundary_excludes_analyst_allow():
+    text = (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
+    boundary = _braced(text, text.index('data "aws_iam_policy_document" "boundary"'))
+    sources = re.search(r"source_policy_documents\s*=\s*\[([^]]+)\]", boundary).group(1)
+    assert "analyst_allow" not in sources
+    for name in ("deploy", "workload_runtime", "operator_extra"):
+        assert f"data.aws_iam_policy_document.{name}.json" in sources
+
+
+def test_boundary_sources_have_no_sids():
+    for name in ("deploy", "workload_runtime", "operator_extra", "boundary"):
+        filename = "operator.tf" if name == "operator_extra" else "main.tf"
+        text = (ROOT / "infra/envs/foundation" / filename).read_text(encoding="utf-8")
+        doc = _braced(text, text.index(f'data "aws_iam_policy_document" "{name}"'))
+        assert not re.search(r"^\s*sid\s*=", doc, re.M), name
+
+
+def test_dev_wrapper_checks_foundation_policy_sizes():
+    assert "check_policy_sizes.py" in (ROOT / "scripts/dev.ps1").read_text(encoding="utf-8")
+
+
+def test_analyst_reachable_from_operator():
+    extra = "\n".join(_policy_statements("infra/envs/foundation/operator.tf", "operator_extra"))
+    assert '"sts:AssumeRole"' in extra and "local.analyst_role_arn" in extra
+    outputs = (ROOT / "infra/envs/foundation/outputs.tf").read_text(encoding="utf-8")
+    for name in ("analyst_role_arn", "guardrail_id", "guardrail_version"):
+        assert f'output "{name}"' in outputs, name
+
+
+def test_guardrail_prompt_attack_high():
+    block = _resource_block(ANALYST, "aws_bedrock_guardrail", "analyst")
+    assert re.search(r'type\s*=\s*"PROMPT_ATTACK"', block)
+    assert re.search(r'input_strength\s*=\s*"HIGH"', block)
+    assert re.search(r'output_strength\s*=\s*"NONE"', block)
+    assert "blocked_input_messaging" in block and "blocked_outputs_messaging" in block
+    assert 'resource "aws_bedrock_guardrail_version" "analyst"' in _analyst_text()
+
+
+def test_analyst_pricing_has_profile_entries_with_no_invented_prices():
+    import json
+
+    data = json.loads((ROOT / "soc/analyst/pricing.json").read_text(encoding="utf-8"))
+    for profile in ("us.anthropic.claude-sonnet-5-5", "us.amazon.nova-pro-v1:0"):
+        entry = data["models"][profile]
+        assert entry["input_per_1k"] is None and entry["output_per_1k"] is None, profile
+        assert "owner checkpoint" in entry["_source"]
+    assert "PLACEHOLDER_MODEL_ID_FILLED_IN_TASK_9" not in data["models"]
+
+
+def test_cart_role_can_read_reservations_for_replay():
+    # app/cart/handler.py::_replay calls get_item on the reservations table.
+    policy = _resource_block("infra/modules/app/iam.tf", "aws_iam_role_policy", "cart")
+    statements = re.findall(r"\{[^{}]*Resource\s*=\s*aws_dynamodb_table\.reservations\.arn\s*\}", policy)
+    assert len(statements) == 1 and re.search(r'Effect\s*=\s*"Allow"', statements[0])
+    assert _cart_actions(statements[0]) == ["dynamodb:PutItem", "dynamodb:GetItem"]
+    assert "aws_dynamodb_table.orders" not in policy
+
+
+def _cart_actions(statement: str) -> list[str]:
+    actions = re.search(r"Action\s*=\s*\[([^]]+)\]", statement).group(1)
+    return re.findall(r'"([^"]+)"', actions)
+
+
+def test_lock_satisfies_declared_minimums():
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    lock = (ROOT / "requirements-dev.lock").read_text(encoding="utf-8")
+    pins = {canonicalize_name(name): version for name, version in
+            re.findall(r"^([\w.-]+)==([^\s;]+)", lock, re.M)}
+    for package in ("app", "pokemon-monitor"):
+        for line in (ROOT / package / "requirements.txt").read_text(encoding="utf-8").splitlines():
+            line = line.partition("#")[0].strip()
+            if line:
+                req = Requirement(line)
+                assert pins[canonicalize_name(req.name)] in req.specifier, line
+
+
+def test_push_paths_cover_every_tested_package():
+    workflow = (ROOT / ".github/workflows/iac-scan.yml").read_text(encoding="utf-8")
+    push = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+    paths = re.search(r"paths:\s*\[([^]]+)\]", push).group(1)
+    for package in ("app", "pokemon-monitor", "adversary", "detection", "experiment", "scripts", "soc"):
+        assert f'"{package}/**"' in paths
+
+
+def test_remote_state_roots_require_lockfile_capable_terraform():
+    for root in ("dev", "foundation"):
+        versions = (ROOT / f"infra/envs/{root}/versions.tf").read_text(encoding="utf-8")
+        assert 'required_version = ">= 1.11"' in versions
+
+
+def test_access_analyzer_is_free_external_access_type():
+    infra = ROOT / "infra"
+    text = (infra / "envs/foundation/access_analyzer.tf").read_text(encoding="utf-8")
+    blocks = list(_resource_blocks(text, "aws_accessanalyzer_analyzer"))
+    assert len(blocks) == 1
+    block = blocks[0][2]
+    assert re.search(r'analyzer_name\s*=\s*"botdef-external-access"', block)
+    assert re.search(r'type\s*=\s*"ACCOUNT"', block)
+    for path in infra.rglob("*.tf"):
+        if ".terraform" not in path.parts:
+            assert "ACCOUNT_UNUSED_ACCESS" not in path.read_text(encoding="utf-8"), path
+
+
+def test_lab_script_refuses_operator_profile():
+    script = (ROOT / "scripts/lab.ps1").read_text(encoding="utf-8")
+    assert "[string]$Profile = 'botdef-admin'" in script
+    before = script[:script.index("terraform init")]
+    assert re.search(r"if \(\$Profile -eq 'botdef'\)\s*\{\s*throw", before)
+
+
+def test_docs_never_pass_secret_values_on_the_command_line():
+    for path in (ROOT / "docs").rglob("*.md"):
+        if {"superpowers", "security-review-2026-12-13"} & set(path.parts):
+            continue
+        if re.search(r"-results-\d{4}-\d{2}-\d{2}", path.name):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            assert not ("put-parameter" in line and "--value" in line), (path, number)
+
+
+def test_docs_do_not_keep_root_as_admin_profile():
+    text = (ROOT / "docs/phase-0-foundation.md").read_text(encoding="utf-8")
+    assert "Keep root under its own profile" not in text

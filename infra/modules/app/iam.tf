@@ -79,7 +79,7 @@ resource "aws_iam_role_policy" "catalog" {
   })
 }
 
-# --- cart: GetItem/UpdateItem on Products + PutItem on Reservations + UpdateItem on Sessions
+# --- cart: GetItem/UpdateItem on Products + PutItem/GetItem on Reservations (retry reads) + UpdateItem on Sessions
 #     (per-session reservation_count, only written when the reservation cap is enabled) ---
 resource "aws_iam_role" "cart" {
   name                 = "botdef-fn-cart"
@@ -100,7 +100,7 @@ resource "aws_iam_role_policy" "cart" {
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
         Resource = aws_dynamodb_table.reservations.arn
       },
       {

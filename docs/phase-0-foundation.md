@@ -22,18 +22,26 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 1. Sign up at https://aws.amazon.com/free/ and choose the **free account plan** (it cannot incur
    cash charges until you manually upgrade; gives ~$100 credits). A card is required for identity
    only.
-2. Do **not** use the root user for daily work. Create an IAM admin user (or IAM Identity Center
-   user), enable MFA on both root and that user.
-3. Configure the CLI locally: `aws configure` (or `aws configure sso`). Confirm with
-   `aws sts get-caller-identity`.
+2. Enable MFA on root and reserve it for account-level tasks that require it, such as
+   billing or account settings. Never use root as a CLI profile.
+3. Configure `botdef-admin` for an IAM admin user or IAM Identity Center admin with MFA.
+   Confirm with `aws sts get-caller-identity --profile botdef-admin`.
 
 ## 2. Three Terraform roots, applied in order
 
 | Root | Applied by | State key | Owns |
 | --- | --- | --- | --- |
 | `infra/bootstrap` | admin, once | local | state bucket, state KMS key |
-| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, budget |
+| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, external access analyzer, budget, Phase 6 analyst role + Bedrock guardrail |
 | `infra/envs/dev` | CI (`deploy-dev`) or the operator (`scripts/dev.ps1`) | `envs/dev/terraform.tfstate` | the experiment stack: app, logging, WAF + CloudFront |
+
+State is locked with S3 lock files (`use_lockfile = true`, Terraform 1.11+); there is no
+DynamoDB lock table.
+
+**Deployed vs. in code (as of 2026-12-16):** the deployed foundation has the OIDC provider, the
+deploy, plan and operator roles, the operator user, the boundary and the budget. The access
+analyzer, the analyst role and the guardrail are in code but not yet applied; the
+[audit remediation status](audit-remediation-status.md) lists the pending owner steps.
 
 The split keeps CI away from what governs CI. The deploy role can write only the dev state
 object, and the boundary explicitly denies every bounded role any action on the OIDC provider,
@@ -57,14 +65,32 @@ Copy that output into `infra/envs/foundation/backend.hcl` and `infra/envs/dev/ba
 ```powershell
 cd ../envs/foundation
 copy terraform.tfvars.example terraform.tfvars   # github_repo, email, state_kms_key_arn
-terraform init -backend-config=backend.hcl
-terraform plan
-terraform apply
-terraform output             # github_actions_role_arn, operator_role_arn, boundary_policy_arn
+cd ../../..
+./scripts/dev.ps1 -Root foundation -Action init -Profile botdef-admin
+./scripts/dev.ps1 -Root foundation -Action plan -Profile botdef-admin
 ```
 
-Or `./scripts/dev.ps1 -Root foundation -Action init|plan|apply -Profile <admin profile>`. The
-operator role cannot plan this root, by design: the boundary denies it reads on its own role.
+The plan prints IAM policy sizes. Treat every older `foundation.tfplan` as stale and
+plan again. Review the new plan and apply only after the size check passes.
+
+```powershell
+./scripts/dev.ps1 -Root foundation -Action apply -Profile botdef-admin
+./scripts/dev.ps1 -Root foundation -Action output -Profile botdef-admin
+```
+
+Applying foundation as `botdef-admin` creates a free external access analyzer.
+Use the `access_analyzer_arn` output to review active findings.
+
+```powershell
+aws accessanalyzer list-findings-v2 --analyzer-arn <access_analyzer_arn> --filter '{"status":{"eq":["ACTIVE"]}}' --profile botdef-admin --region us-east-1
+```
+
+Treat an active finding on a `botdef-*` role as an incident. Stop CI deploys and
+investigate the role's trust changes in CloudTrail event history.
+
+The admin creates the analyst role without a boundary. Only the operator role
+can assume it. The shared boundary blocks IAM changes to the analyst role.
+The operator role cannot plan this root, by design: the boundary denies it reads on its own role.
 
 **Accounts where the dev root owned these resources** (before 2026-12-14) were migrated once: the
 foundation adopted the OIDC provider, deploy role and policy, boundary and budget with `import {}`
@@ -77,7 +103,8 @@ foundation first (5 to import, 0 to destroy), then dev (0 to destroy).
 
 1. In the console, as an admin, give the `botdef-operator` user a password and an MFA device.
    Neither goes through Terraform, so neither reaches state. A passkey works.
-2. Keep root under its own profile (`botdef-admin`) for the bootstrap and foundation roots.
+2. Use the MFA-protected `botdef-admin` IAM or Identity Center admin profile for bootstrap
+   and foundation. Never configure a root CLI profile.
    Add an empty `botdef-user` profile, run `aws login --profile botdef-user` as the IAM user,
    then point the `botdef` profile at the role:
 
@@ -123,8 +150,11 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
 5. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch
    from `main`, with a condition) plans first with the read-only plan role, no approval needed:
    that role trusts only `ref:refs/heads/main`, has `ReadOnlyAccess` capped by the boundary,
-   may decrypt state but not write it, and is denied the app secret, table items and request
-   logs. The plan runs with `-lock=false` because the role can't write the S3 lock file. With
+   and cannot write state or read the SSM admin token, table items or request logs.
+   **Treat plan credentials as sensitive.** They can decrypt dev state, which contains
+   the CloudFront origin secret. If you suspect exposure, rotate it in `infra/envs/dev`
+   with `terraform apply -replace=random_password.origin` using the active condition.
+   The plan runs with `-lock=false` because the role can't write the S3 lock file. With
    `apply` set, the `apply` job then waits for your approval in the `dev` environment, assumes
    the deploy role, plans again with the lock, and applies. Confirm there are **zero** access
    keys stored anywhere.

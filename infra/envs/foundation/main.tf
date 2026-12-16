@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # Foundation root: operator-only. Owns what CI must never change:
 #   - the GitHub Actions OIDC provider and the CI deploy role
-#   - the permissions boundary that caps every botdef-* role
+#   - the permissions boundary that caps CI, the operator and roles CI creates
 #   - the local operator user and role (operator.tf)
 #   - the zero-spend budget
 # An admin applies this root locally. The deploy role can't write its state
@@ -43,15 +43,15 @@ data "aws_iam_policy_document" "deploy" {
   #checkov:skip=CKV_AWS_109:Accepted — logs:PutResourcePolicy on "*" (HTTP API access-log delivery needs it); IAM itself is boundary-capped and botdef-* scoped.
 
   # API ids and distribution ids are random: no name to scope on.
+  # ApiAndEdge
   statement {
-    sid       = "ApiAndEdge"
     actions   = ["apigateway:*", "cloudfront:*"]
     resources = ["*"]
   }
 
   # Account-level reads that Terraform's refresh and create paths call.
+  # AccountReads
   statement {
-    sid = "AccountReads"
     actions = [
       "wafv2:List*", "wafv2:Get*", "wafv2:Describe*", "wafv2:CheckCapacity",
       "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:ListLogDeliveries", "logs:GetLogDelivery",
@@ -62,8 +62,8 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   # HTTP API access logging to CloudWatch Logs: these calls take no resource ARN.
+  # ApiAccessLogDelivery
   statement {
-    sid = "ApiAccessLogDelivery"
     actions = [
       "logs:CreateLogDelivery", "logs:UpdateLogDelivery", "logs:DeleteLogDelivery",
       "logs:PutResourcePolicy", "logs:DeleteResourcePolicy",
@@ -72,8 +72,8 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   # Region is pinned to us-east-1 (variables.tf); the CLOUDFRONT-scoped Web ACL lives there.
+  # ProjectWebAcls
   statement {
-    sid     = "ProjectWebAcls"
     actions = ["wafv2:*"]
     resources = [
       "arn:aws:wafv2:us-east-1:${local.account_id}:global/*/botdef-*/*",
@@ -83,8 +83,8 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   # /aws/lambda/botdef-*, /aws/firehose/botdef-*, and the API access-log group /botdef/*.
+  # ProjectLogGroups
   statement {
-    sid     = "ProjectLogGroups"
     actions = ["logs:*"]
     resources = [
       "arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/*botdef*",
@@ -94,16 +94,16 @@ data "aws_iam_policy_document" "deploy" {
     ]
   }
 
+  # ProjectWorkgroups
   statement {
-    sid       = "ProjectWorkgroups"
     actions   = ["athena:*"]
     resources = ["arn:aws:athena:us-east-1:${local.account_id}:workgroup/botdef-*"]
   }
 
   # Athena schema catalog: database/table/partition management only (no dev
   # endpoints, jobs, or resource policies).
+  # GlueCatalog
   statement {
-    sid = "GlueCatalog"
     actions = [
       "glue:*Database", "glue:*Databases",
       "glue:*Table", "glue:*Tables", "glue:*TableVersion", "glue:*TableVersions",
@@ -117,8 +117,8 @@ data "aws_iam_policy_document" "deploy" {
     ]
   }
 
+  # ProjectBuckets
   statement {
-    sid       = "ProjectBuckets"
     actions   = ["s3:*"]
     resources = ["arn:aws:s3:::botdef-logs-*", "arn:aws:s3:::botdef-logs-*/*"]
   }
@@ -126,36 +126,39 @@ data "aws_iam_policy_document" "deploy" {
   # Remote state: the dev state object and its S3 lock file only. The foundation
   # and bootstrap state stay out of reach, so CI can't rewrite what manages its
   # own role.
+  # StateBucketList
   statement {
-    sid       = "StateBucketList"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
     resources = [local.state_bucket_arn]
   }
 
+  # Dev state
   statement {
-    sid     = "StateObjects"
-    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = [
-      "${local.state_bucket_arn}/envs/dev/terraform.tfstate",
-      "${local.state_bucket_arn}/envs/dev/terraform.tfstate.tflock",
-    ]
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${local.state_bucket_arn}/envs/dev/terraform.tfstate"]
+  }
+
+  # Only the lock needs deletion on unlock.
+  statement {
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${local.state_bucket_arn}/envs/dev/terraform.tfstate.tflock"]
   }
 
   # App tables (and their indexes).
+  # ProjectTables
   statement {
-    sid       = "ProjectTables"
     actions   = ["dynamodb:*"]
     resources = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/botdef-*"]
   }
 
+  # ProjectFunctions
   statement {
-    sid       = "ProjectFunctions"
     actions   = ["lambda:*"]
     resources = ["arn:aws:lambda:${var.region}:${local.account_id}:function:botdef-*"]
   }
 
+  # ProjectDeliveryStreams
   statement {
-    sid     = "ProjectDeliveryStreams"
     actions = ["firehose:*"]
     resources = [
       "arn:aws:firehose:${var.region}:${local.account_id}:deliverystream/botdef-*",
@@ -164,8 +167,8 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   # Alerting (infra/modules/logging/alarms.tf): botdef-* topics and alarms only.
+  # ProjectAlerting
   statement {
-    sid = "ProjectAlerting"
     actions = ["sns:*", "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms",
     "cloudwatch:ListTagsForResource", "cloudwatch:TagResource", "cloudwatch:UntagResource"]
     resources = [
@@ -176,8 +179,8 @@ data "aws_iam_policy_document" "deploy" {
 
   # IAM is granted narrowly: only roles under this project's name prefix.
   # No AttachRolePolicy: every project role uses inline policies.
+  # ProjectIamRoles
   statement {
-    sid    = "ProjectIamRoles"
     effect = "Allow"
     actions = [
       "iam:DeleteRole", "iam:GetRole", "iam:TagRole", "iam:UntagRole",
@@ -191,8 +194,8 @@ data "aws_iam_policy_document" "deploy" {
 
   # Roles go only to the services the stack hands them to: Lambda functions,
   # Firehose delivery streams, and the CloudWatch Logs subscription filters.
+  # PassProjectRolesToStackServices
   statement {
-    sid       = "PassProjectRolesToStackServices"
     actions   = ["iam:PassRole"]
     resources = [local.project_roles_arn]
     condition {
@@ -203,8 +206,8 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   # New roles (and boundary changes on existing ones) must carry the boundary.
+  # CreateProjectRolesWithBoundary
   statement {
-    sid       = "CreateProjectRolesWithBoundary"
     actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
     resources = [local.project_roles_arn]
     condition {
@@ -214,15 +217,15 @@ data "aws_iam_policy_document" "deploy" {
     }
   }
 
+  # EncryptedStateAccess
   statement {
-    sid       = "EncryptedStateAccess"
     actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
     resources = [var.state_kms_key_arn]
   }
 
   # WAF logging can create its delivery service-linked role on first deploy.
+  # WafLoggingServiceRole
   statement {
-    sid       = "WafLoggingServiceRole"
     actions   = ["iam:CreateServiceLinkedRole"]
     resources = ["arn:aws:iam::${local.account_id}:role/aws-service-role/wafv2.amazonaws.com/AWSServiceRoleForWAFV2Logging"]
     condition {
@@ -236,14 +239,14 @@ data "aws_iam_policy_document" "deploy" {
 # Runtime needs of the workload roles (Lambda, Firehose, CWL subscription) that
 # the deploy statements above don't already cover.
 data "aws_iam_policy_document" "workload_runtime" {
+  # AppAdminSecretRead
   statement {
-    sid       = "AppAdminSecretRead"
     actions   = ["ssm:GetParameter"]
     resources = ["arn:aws:ssm:${var.region}:${local.account_id}:parameter/botdef/*"]
   }
 
+  # AppAdminSecretDecrypt
   statement {
-    sid       = "AppAdminSecretDecrypt"
     actions   = ["kms:Decrypt"]
     resources = ["*"]
     condition {
@@ -268,8 +271,8 @@ data "aws_iam_policy_document" "boundary" {
     data.aws_iam_policy_document.operator_extra.json,
   ]
 
+  # DenyBoundaryPolicyChanges
   statement {
-    sid    = "DenyBoundaryPolicyChanges"
     effect = "Deny"
     actions = [
       "iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion",
@@ -278,31 +281,31 @@ data "aws_iam_policy_document" "boundary" {
     resources = [local.boundary_policy_arn]
   }
 
-  # The foundation roles are admin-applied only: no bounded role may read,
+  # The foundation roles (including the analyst role, which matches botdef-*) are admin-applied only: no bounded role may read,
   # pass, change or delete them.
+  # DenyFoundationRoleChanges
   statement {
-    sid       = "DenyFoundationRoleChanges"
     effect    = "Deny"
     actions   = ["iam:*"]
-    resources = [local.deploy_role_arn, local.operator_role_arn, local.plan_role_arn]
+    resources = [local.deploy_role_arn, local.operator_role_arn, local.plan_role_arn, local.analyst_role_arn]
   }
 
+  # DenyOidcProviderChanges
   statement {
-    sid       = "DenyOidcProviderChanges"
     effect    = "Deny"
     actions   = ["iam:*OpenIDConnectProvider*"]
     resources = ["*"]
   }
 
+  # DenyBoundaryRemoval
   statement {
-    sid       = "DenyBoundaryRemoval"
     effect    = "Deny"
     actions   = ["iam:DeleteRolePermissionsBoundary"]
     resources = [local.project_roles_arn]
   }
 
+  # DenyRolesWithoutThisBoundary
   statement {
-    sid       = "DenyRolesWithoutThisBoundary"
     effect    = "Deny"
     actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
     resources = ["*"]

@@ -1,0 +1,12 @@
+{
+  "id": "D1-cart-without-product-view",
+  "title": "Cart add without a prior product detail view",
+  "description": "A session adds to the cart (POST /cart) without having requested any product detail page (GET /products/{id}) earlier in the same session. Cookie-cycling bots drop their cookie jar each attempt and go catalog, cart, checkout; scripted humans always view one to three product details first.",
+  "owasp_oat": ["OAT-005", "OAT-021"],
+  "severity": "medium",
+  "data_sources": ["app logs (route, session_id, request_id, ts)"],
+  "false_positive_notes": "Returning shoppers who deep-link straight to the cart, or whose session cookie rotated between the product view and the cart add, will fire. Clients that cache product details may also skip the detail request.",
+  "known_evasions": "A bot that requests one product detail before each cart add satisfies the rule. Distinct sessions per request also split the evidence.",
+  "calibrated_on": "experiment/raw/2026-12-11",
+  "status": "experimental"
+}

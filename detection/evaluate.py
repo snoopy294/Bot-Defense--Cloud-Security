@@ -152,7 +152,7 @@ def evaluate(inputs: list[Path], output: Path, seed: int = 42) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     model["training_runs"] = report["train_runs"]
     for name, data in (("report.json", report), ("model.json", model)):
-        (output / name).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        (output / name).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     lines = ["# Bot-defense experiment", "", "SYNTHETIC FIXTURE" if report["synthetic"] else "LIVE CLIENT OBSERVATIONS", "",
              f"Train actors: {len(train)}; test actors: {len(test)}. Entire runs held out.", "",
              "| Detector | Precision | Recall | False-positive rate |", "|---|---:|---:|---:|"]
@@ -160,7 +160,7 @@ def evaluate(inputs: list[Path], output: Path, seed: int = 42) -> dict:
         item = report[key]
         lines.append(f"| {key} | {item['precision']:.3f} | {item['recall']:.3f} | {item['false_positive_rate']:.3f} |")
     lines += ["", "## Limits", ""] + [f"- {limit}" for limit in report["limitations"]]
-    (output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return report
 
 

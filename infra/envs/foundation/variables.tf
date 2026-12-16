@@ -33,3 +33,20 @@ variable "state_kms_key_arn" {
     error_message = "Use the bootstrap state KMS key ARN in us-east-1."
   }
 }
+
+variable "analyst_models" {
+  description = <<-EOT
+    Bedrock models the AI SOC analyst role may call (docs/phase-6-ai-soc.md). Each entry is a
+    US geo inference profile and the foundation model behind it; the role may invoke the profile,
+    and the model only when reached through that profile. Change these to switch models without
+    code edits (and add the same profile id to soc/analyst/pricing.json).
+  EOT
+  type = list(object({
+    profile_id = string
+    model_id   = string
+  }))
+  default = [
+    { profile_id = "us.anthropic.claude-sonnet-5-5", model_id = "anthropic.claude-sonnet-5-5" },
+    { profile_id = "us.amazon.nova-pro-v1:0", model_id = "amazon.nova-pro-v1:0" },
+  ]
+}

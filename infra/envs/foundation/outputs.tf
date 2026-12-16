@@ -17,3 +17,24 @@ output "github_actions_plan_role_arn" {
   description = "Set this as the AWS_PLAN_ROLE_ARN variable in the GitHub repo: the read-only role deploy-dev's plan job assumes."
   value       = aws_iam_role.github_plan.arn
 }
+
+output "analyst_role_arn" {
+  description = "AI SOC analyst role: botdef-operator assumes it (docs/phase-6-ai-soc.md)."
+  value       = aws_iam_role.analyst.arn
+}
+
+output "guardrail_id" {
+  description = "Bedrock guardrail the analyst applies to tool results."
+  value       = aws_bedrock_guardrail.analyst.guardrail_id
+}
+
+output "guardrail_version" {
+  description = "Published version of the analyst guardrail."
+  value       = aws_bedrock_guardrail_version.analyst.version
+}
+
+
+output "access_analyzer_arn" {
+  description = "Account external access analyzer for reviewing outside trust."
+  value       = aws_accessanalyzer_analyzer.external.arn
+}

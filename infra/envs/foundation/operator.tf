@@ -19,10 +19,18 @@ locals {
 # reads for the teardown checks. Also a boundary source, or the boundary would
 # silently deny them.
 data "aws_iam_policy_document" "operator_extra" {
+  # OperatorTeardownChecks
   statement {
-    sid       = "OperatorTeardownChecks"
     actions   = ["lambda:ListFunctions", "tag:GetResources", "ec2:DescribeRegions"]
     resources = ["*"]
+  }
+
+  # The AI SOC analyst role (analyst.tf). Here, not in the operator policy alone, because the
+  # boundary caps the operator role and must allow the call too.
+  # OperatorAssumeAnalyst
+  statement {
+    actions   = ["sts:AssumeRole"]
+    resources = [local.analyst_role_arn]
   }
 }
 
