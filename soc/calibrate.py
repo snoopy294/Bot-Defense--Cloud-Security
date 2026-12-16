@@ -19,6 +19,7 @@ def calibrate(events: list[Event], truth: dict, grid: dict | None = None) -> dic
 
     Returns {"separable": True, "chosen": point, "grid": [...]} or, when every point
     flags a human, {"separable": False, "most_conservative": point, "grid": [...]}.
+    Missing labels or zero recall at all safe points yield an insufficient reason.
     """
     grid = grid or DEFAULT_GRID
     points = []
@@ -32,7 +33,13 @@ def calibrate(events: list[Event], truth: dict, grid: dict | None = None) -> dic
                        "recall_n": rc["n"], "human_fp": hf["successes"], "human_n": hf["n"],
                        "by_level": score["by_level"]})
     safe = [p for p in points if p["human_fp"] == 0]
+    if not points[0]["human_n"]:
+        return {"separable": False, "insufficient": "no_labeled_humans", "grid": points}
+    if not points[0]["recall_n"]:
+        return {"separable": False, "insufficient": "no_labeled_cycling", "grid": points}
     if safe:
+        if not any(p["recall_successes"] for p in safe):
+            return {"separable": False, "insufficient": "zero_recall", "grid": points}
         chosen = max(safe, key=lambda p: (p["recall_successes"], -p["max_age_s"],
                                           p["min_sessions"], -p["window_s"]))
         return {"separable": True, "chosen": chosen, "grid": points}
@@ -58,6 +65,9 @@ def main(argv=None) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "calibration.json").write_bytes(
         (json.dumps(result, indent=2, sort_keys=True) + "\n").encode())
+    if "insufficient" in result:
+        print(result["insufficient"])
+        return 1
     pick = result.get("chosen") or result["most_conservative"]
     print(json.dumps({"separable": result["separable"], "point": pick}, indent=2))
     return 0

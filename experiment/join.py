@@ -102,10 +102,13 @@ def join(requests: list[dict], labels: list[dict], waf_rows: list[dict],
 def match_rates(joined: list[dict]) -> dict[str, float]:
     total = len(joined)
     if not total:
-        return {"waf_match_rate": 0.0, "apigw_match_rate": 0.0}
+        return {"waf_match_rate": 0.0, "apigw_match_rate": 0.0, "app_match_rate": 0.0}
     # A WAF-blocked request never reaches API Gateway, so it is not in that denominator.
     reachable = [r for r in joined if r["waf_action"] != "BLOCK"]
-    return {"waf_match_rate": sum(r["waf_action"] is not None for r in joined) / total,
+    gateway = [r for r in joined if r["apigw_status"] is not None]
+    return {"app_match_rate": (sum(r.get("app_outcome") is not None for r in gateway) / len(gateway)
+                               if gateway else 0.0),
+            "waf_match_rate": sum(r["waf_action"] is not None for r in joined) / total,
             "apigw_match_rate": (sum(r["apigw_status"] is not None for r in reachable) / len(reachable)
                                  if reachable else 0.0)}
 

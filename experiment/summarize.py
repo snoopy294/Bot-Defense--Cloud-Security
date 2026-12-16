@@ -82,9 +82,14 @@ def _stats(actors: dict[tuple, list[dict]], label: str) -> dict:
         for rule in {rule for r in history for rule in (r.get("waf_count_rules") or [])}:
             would_block[rule] += 1
     all_rows = [r for h in actors.values() for r in h]
+    carts = [r for r in all_rows if r["route"] == "/cart" and r["status"] == 201]
+    replays = sum(r.get("app_outcome") == "reserved_retry" for r in carts)
     return {
         "actors": n,
-        "reservations": sum(r["route"] == "/cart" and r["status"] == 201 for r in all_rows),
+        "reservations": len(carts) - replays,
+        "reservation_replays": replays,
+        "unknown_outcomes": sum(r["route"] in ("/cart", "/checkout") and r["status"] in (200, 201)
+                                and r.get("app_outcome") is None for r in all_rows),
         "orders": sum(_is_order(r) for r in all_rows),
         "actors_with_order": with_order,
         "checkout_success_rate": _rate(with_order, n),

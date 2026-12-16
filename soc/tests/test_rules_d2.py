@@ -92,3 +92,38 @@ def test_calibrate_reports_not_separable():
     assert result["separable"] is False and "chosen" not in result
     assert result["most_conservative"]["max_age_s"] == 5 and result["most_conservative"]["min_sessions"] == 3
     assert all(p["human_fp"] > 0 for p in result["grid"])
+
+
+def _assert_insufficient(result: dict, reason: str):
+    assert result["insufficient"] == reason
+    assert result["separable"] is False and result["grid"]
+    assert "chosen" not in result and "most_conservative" not in result
+
+
+def test_calibrate_empty_inputs_insufficient():
+    _assert_insufficient(calibrate([], {}, GRID), "no_labeled_humans")
+
+
+def test_calibrate_single_class_insufficient():
+    events, truth = _scenario(False)
+    bots = {k: v for k, v in truth.items() if k != "h"}
+    _assert_insufficient(calibrate(events, bots, GRID), "no_labeled_humans")
+    _assert_insufficient(calibrate(events, {"h": truth["h"]}, GRID), "no_labeled_cycling")
+
+
+def test_calibrate_zero_recall_insufficient():
+    events, truth = _scenario(False)
+    spaced = fresh("b1", 0) + fresh("b2", 400) + fresh("b3", 800) + events[-2:]
+    _assert_insufficient(calibrate(spaced, truth, GRID), "zero_recall")
+
+
+def test_calibrate_cli_reports_insufficient(tmp_path, monkeypatch, capsys):
+    import json
+    from soc.calibrate import main
+
+    monkeypatch.setattr("soc.calibrate.load_raw", lambda path: [])
+    monkeypatch.setattr("soc.calibrate.load_truth", lambda paths: {})
+    assert main(["--raw", "raw", "--joins", "joins", "--output", str(tmp_path)]) == 1
+    assert "no_labeled_humans" in capsys.readouterr().out
+    result = json.loads((tmp_path / "calibration.json").read_text(encoding="utf-8"))
+    _assert_insufficient(result, "no_labeled_humans")

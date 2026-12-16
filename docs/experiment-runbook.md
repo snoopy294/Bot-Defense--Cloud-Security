@@ -160,6 +160,8 @@ comparable, but say so when comparing.
 
 ## Join and summarize
 
+Report `app_match_rate` and `unknown_outcomes` with every set of results.
+
 Wait about 5 minutes after the last run (Firehose buffers before writing to S3), then:
 
 ```powershell

@@ -204,3 +204,14 @@ def test_checkout_replay_is_one_order():
     bots = summarize(joined)["by_label"]["bot"]
     assert bots["orders"] == 1
     assert bots["actors_with_order"] == 1
+
+
+def test_replays_and_unknown_outcomes_reported_separately():
+    rows = [dict(_row("h", "/cart", 1, 201), app_outcome="reserved"),
+            dict(_row("h", "/cart", 2, 201), app_outcome="reserved_retry"),
+            _row("h", "/cart", 3, 201), _row("h", "/checkout", 4, 200),
+            _row("h", "/products", 5, 200), _row("h", "/cart", 6, 409)]
+    stats = summarize(rows)["by_label"]["human"]
+    assert stats["reservations"] == 2
+    assert stats["reservation_replays"] == 1
+    assert stats["unknown_outcomes"] == 2

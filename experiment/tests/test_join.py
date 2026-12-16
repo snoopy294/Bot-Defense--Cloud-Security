@@ -117,8 +117,8 @@ def test_match_rates_reported():
             "count_rules": ""} for n in (1, 2, 3)]
     apigw = [{"request_id": "apigw-1", "status": "201"}]
     joined = join([_req(n) for n in (1, 2, 3, 4)], LABELS, waf, apigw, [])
-    assert match_rates(joined) == {"waf_match_rate": 0.75, "apigw_match_rate": 0.25}
-    assert match_rates([]) == {"waf_match_rate": 0.0, "apigw_match_rate": 0.0}
+    assert match_rates(joined) == {"waf_match_rate": 0.75, "apigw_match_rate": 0.25, "app_match_rate": 0.0}
+    assert match_rates([]) == {"waf_match_rate": 0.0, "apigw_match_rate": 0.0, "app_match_rate": 0.0}
 
 
 def test_main_writes_checksummed_outputs(tmp_path, monkeypatch):
@@ -156,3 +156,10 @@ def test_apigw_match_rate_excludes_waf_blocks():
     apigw = [{"request_id": "apigw-2", "status": "201"}]
     joined = join([_req(1, status=403), _req(2)], LABELS, waf, apigw, [])
     assert match_rates(joined)["apigw_match_rate"] == 1.0
+
+
+def test_app_match_rate_counts_rows_with_gateway_record():
+    rows = [{"waf_action": "ALLOW", "apigw_status": status, "app_outcome": outcome}
+            for status, outcome in [(201, "reserved"), (201, None), (None, "reserved")]]
+    assert match_rates(rows)["app_match_rate"] == 0.5
+    assert match_rates(rows[-1:])["app_match_rate"] == 0.0
