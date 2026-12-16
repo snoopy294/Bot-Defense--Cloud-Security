@@ -33,6 +33,8 @@ What the numbers say:
   reservation sidesteps the per-session limit and the minimum session age.
 - **No scripted human was denied.** Zero denials in 72 actors bounds the false-positive rate
   below about 5% at 95% confidence. It does not show it is zero, and the humans are scripts.
+  These intervals assume independent actors, which overstates their precision (see
+  [Known limitations](#known-limitations)).
 - Calibration found **no human-safe threshold that separates bots** on session age or request
   rate, which is why the WAF session-rate rule never fired.
 
@@ -50,6 +52,8 @@ What the numbers say:
   credentials via OIDC: a read-only plan role (trusts `main` only) and a deploy role (trusts the
   `dev` environment, which requires approval). A human operator role requires MFA. A shared
   permissions boundary stops CI and the operator from changing the foundation that governs them.
+  Each Lambda function has its own narrowly scoped role. The deploy role is broader, see
+  [Known limitations](#known-limitations).
 - **Automated infrastructure security scanning.** Every pull request runs Checkov and Trivy on
   the Terraform, `terraform fmt` and `validate`, and the Python test suites from a hash-pinned
   lock file.
@@ -113,8 +117,10 @@ flowchart LR
 
 | Area | Status |
 |---|---|
-| Foundation (state, OIDC, CI roles, operator, boundary, budget) | Deployed and retained |
-| Dev stack (app, WAF, CloudFront, telemetry, Athena) | Deployed for each experiment, then destroyed. Not running now |
+| Foundation (state, OIDC, CI roles, operator, boundary, budget) | Deployed and retained, at the version that predates this branch's foundation changes |
+| Foundation changes in code, **not applied** | Smaller shared boundary, IAM Access Analyzer, analyst role and guardrail, deploy-role lock-file-only delete, plan role denied log content ([status](docs/audit-remediation-status.md)) |
+| Dev stack (app, WAF, CloudFront, telemetry, Athena) | Deployed for each experiment, then destroyed. Not running now. The cart retry IAM fix is in code and has not been deployed |
+| IAM policy structure | Verified by static tests and a policy-size checker. Rendered sizes against AWS's 6,144-character limit are still pending: they need a `terraform plan` |
 | Live defense experiment | Completed 2026-12-07, replicated 2026-12-11 |
 | Minimal lab (no WAF or CloudFront) | Completed 2026-09-16 ([results](docs/aws-lab-results-2026-09-16.md)) |
 | Offline classifier | Completed on synthetic and live data ([results](docs/detection-results-2026-12-16.md)) |
@@ -127,7 +133,7 @@ flowchart LR
 ```
 infra/        Terraform
   bootstrap/    one-time: state bucket + KMS key (local state)
-  envs/foundation/  OIDC provider, CI and operator roles, boundary, budget, analyst role
+  envs/foundation/  OIDC provider, CI and operator roles, boundary, budget, analyst role (not applied)
   envs/dev/     the experiment stack, fully destroyable; conditions/ holds baseline and enforced tfvars
   envs/lab/     the minimal 2026-09-16 lab, local state
   modules/      app, waf (with CloudFront), logging, iam-oidc
@@ -180,6 +186,11 @@ destroyed after each experiment. The AWS budget is an alert, not a spending cap.
 
 - **The experiment is small and synthetic.** Scripted humans, one source IP, sequential actors,
   12–24 bots per level. Distributed and IP-based attacks and controls are out of scope.
+- **The observations are correlated.** Actors share runs, levels, scripts and one source
+  address, and one actor can contribute several sessions. Wilson intervals and per-session
+  rule rates treat these as independent samples, so the real uncertainty is wider than
+  reported. The classifier holds out whole runs, but only a few runs per date, so its
+  held-out estimates are also optimistic. Resampling whole runs needs more independent runs.
 - **The controls reach only single-session bots.** Cookie cycling defeats all of them.
 - **The classifier is offline and whole-history.** It separates two scripted behaviors; it has
   not been tested on unseen strategies, early detection or real users.
@@ -188,6 +199,13 @@ destroyed after each experiment. The AWS budget is an alert, not a spending cap.
 - Viewer TLS uses CloudFront's default certificate; a TLS 1.2 floor needs a custom domain.
 - There is no CloudTrail trail; the 90-day Event history is the audit source
   ([phase 2](docs/phase-2-observability.md)).
+- **The deploy role keeps broad permissions.** Function roles are scoped per handler. The CI
+  deploy role can still change API Gateway, CloudFront and log resource policies account-wide
+  (audit F06, open). Use a dedicated lab account.
+- **Approval covers the job, not an exact plan.** The `dev` environment approval gates the
+  apply job. That job then runs a fresh `terraform plan` and applies it, so what gets applied
+  can differ from the plan a reviewer saw (audit F10, open). Re-read the apply job's plan
+  output before trusting a deploy.
 
 ## Documents
 
