@@ -107,6 +107,6 @@ acknowledged target, under every guard above.
 - `product_id` as a second channel: not implemented. Finding: the app logs `product_id` raw,
   unsanitized, when a syntactically valid but unknown id is rejected with 404 `not_found`
   (`POST /cart` in `app/cart/handler.py`, `GET /products/{id}` in `app/catalog/handler.py`,
-  via `common/logging.py`). `identifier()` only requires a non-blank string of at most 128
+  via `app/common/logging.py`). `identifier()` only requires a non-blank string of at most 128
   characters; blank, non-string or longer values are rejected as `invalid_identifier` and logged
   with `product_id: null`. So a channel exists but is limited to 128 characters on 404 rows.

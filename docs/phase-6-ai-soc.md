@@ -2,6 +2,10 @@
 
 Foundation pieces for the analyst CLI (`soc/analyst`). Code: `infra/envs/foundation/analyst.tf`.
 
+> **Status (2026-12-16): built and unit-tested, not deployed or evaluated.** The role and
+> guardrail are not applied, and no analyst run has called Bedrock. Anthropic model access was
+> still pending on the account. Treat everything below as design and runbook, not results.
+
 ## The role: `botdef-analyst`
 
 - Trust: only `arn:aws:iam::<acct>:role/botdef-operator` (no MFA condition of its own; the

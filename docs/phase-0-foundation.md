@@ -32,8 +32,16 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 | Root | Applied by | State key | Owns |
 | --- | --- | --- | --- |
 | `infra/bootstrap` | admin, once | local | state bucket, state KMS key |
-| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, external access analyzer, budget |
+| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, external access analyzer, budget, Phase 6 analyst role + Bedrock guardrail |
 | `infra/envs/dev` | CI (`deploy-dev`) or the operator (`scripts/dev.ps1`) | `envs/dev/terraform.tfstate` | the experiment stack: app, logging, WAF + CloudFront |
+
+State is locked with S3 lock files (`use_lockfile = true`, Terraform 1.11+); there is no
+DynamoDB lock table.
+
+**Deployed vs. in code (as of 2026-12-16):** the deployed foundation has the OIDC provider, the
+deploy, plan and operator roles, the operator user, the boundary and the budget. The access
+analyzer, the analyst role and the guardrail are in code but not yet applied; the
+[audit remediation status](audit-remediation-status.md) lists the pending owner steps.
 
 The split keeps CI away from what governs CI. The deploy role can write only the dev state
 object, and the boundary explicitly denies every bounded role any action on the OIDC provider,

@@ -38,8 +38,9 @@ locals {
 }
 
 # --- Customer-managed KMS key for state-at-rest -----------------------------
-# The state bucket can contain secrets, so we encrypt it (and the lock table)
-# with a CMK we control: automatic annual rotation + an explicit key policy.
+# The state bucket can contain secrets, so we encrypt it with a CMK we control:
+# automatic annual rotation + an explicit key policy. Locking uses S3 lock files;
+# the description below predates that and is kept to avoid an in-place key update.
 # Cost note: a CMK is ~$1/mo, drawn from free-plan credits (not cash). To stay
 # strictly $0 instead, delete this key and switch SSE back to "aws:kms" with no
 # key_id (AWS-managed key) — then add #checkov:skip for CKV_AWS_119/AWS-0132.
