@@ -130,6 +130,7 @@ def test_state_locking_uses_s3_lock_files():
     assert "dynamodb_table" not in deploy and "LOCK_TABLE" not in deploy
     outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
     assert "use_lockfile   = true" in outputs and "dynamodb" not in outputs
+    assert "lock table" not in (ROOT / "README.md").read_text(encoding="utf-8").lower()
     # The deploy role may write the dev lock file, and nothing else beside the dev state.
     state = [s for s in _policy_statements("infra/envs/foundation/main.tf", "deploy") if '"s3:PutObject"' in s]
     keys = set(re.findall(r'"\$\{local\.state_bucket_arn\}/([^"]+)"', state[0]))
@@ -590,3 +591,32 @@ def test_cart_role_can_read_reservations_for_replay():
 def _cart_actions(statement: str) -> list[str]:
     actions = re.search(r"Action\s*=\s*\[([^]]+)\]", statement).group(1)
     return re.findall(r'"([^"]+)"', actions)
+
+
+def test_lock_satisfies_declared_minimums():
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    lock = (ROOT / "requirements-dev.lock").read_text(encoding="utf-8")
+    pins = {canonicalize_name(name): version for name, version in
+            re.findall(r"^([\w.-]+)==([^\s;]+)", lock, re.M)}
+    for package in ("app", "pokemon-monitor"):
+        for line in (ROOT / package / "requirements.txt").read_text(encoding="utf-8").splitlines():
+            line = line.partition("#")[0].strip()
+            if line:
+                req = Requirement(line)
+                assert pins[canonicalize_name(req.name)] in req.specifier, line
+
+
+def test_push_paths_cover_every_tested_package():
+    workflow = (ROOT / ".github/workflows/iac-scan.yml").read_text(encoding="utf-8")
+    push = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+    paths = re.search(r"paths:\s*\[([^]]+)\]", push).group(1)
+    for package in ("app", "pokemon-monitor", "adversary", "detection", "experiment", "scripts", "soc"):
+        assert f'"{package}/**"' in paths
+
+
+def test_remote_state_roots_require_lockfile_capable_terraform():
+    for root in ("dev", "foundation"):
+        versions = (ROOT / f"infra/envs/{root}/versions.tf").read_text(encoding="utf-8")
+        assert 'required_version = ">= 1.11"' in versions

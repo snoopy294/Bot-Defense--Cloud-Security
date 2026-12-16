@@ -4,7 +4,7 @@ on:
   workflow_call:
   push:
     branches: [main]
-    paths: ["infra/**", "app/**", "pokemon-monitor/**", "adversary/**", "detection/**", "experiment/**", "scripts/**", "requirements-dev.*", ".github/workflows/**"]
+    paths: ["infra/**", "app/**", "pokemon-monitor/**", "adversary/**", "detection/**", "experiment/**", "scripts/**", "soc/**", "requirements-dev.*", ".github/workflows/**"]
   # No paths filter on pull requests: the protect-main ruleset requires test and scan, and a
   # filtered-out PR (docs only) would never report them and could never merge.
   pull_request:

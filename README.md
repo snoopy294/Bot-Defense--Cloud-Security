@@ -46,7 +46,7 @@ DynamoDB, and CloudWatch; detection consumes client observations locally.
 
 ```
 infra/        Terraform — the cloud-security core
-  bootstrap/    one-time: creates the remote-state S3 bucket + lock table (local state)
+  bootstrap/    one-time: creates the state bucket and KMS key (local state). Locking uses S3 lock files.
   modules/      reusable modules (iam-oidc, waf, app, logging)
   envs/dev/     the composable, fully destroyable dev environment
   envs/lab/     minimal temporary lab with local state; no bootstrap required
