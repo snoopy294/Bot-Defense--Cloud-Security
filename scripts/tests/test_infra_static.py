@@ -620,3 +620,16 @@ def test_remote_state_roots_require_lockfile_capable_terraform():
     for root in ("dev", "foundation"):
         versions = (ROOT / f"infra/envs/{root}/versions.tf").read_text(encoding="utf-8")
         assert 'required_version = ">= 1.11"' in versions
+
+
+def test_access_analyzer_is_free_external_access_type():
+    infra = ROOT / "infra"
+    text = (infra / "envs/foundation/access_analyzer.tf").read_text(encoding="utf-8")
+    blocks = list(_resource_blocks(text, "aws_accessanalyzer_analyzer"))
+    assert len(blocks) == 1
+    block = blocks[0][2]
+    assert re.search(r'analyzer_name\s*=\s*"botdef-external-access"', block)
+    assert re.search(r'type\s*=\s*"ACCOUNT"', block)
+    for path in infra.rglob("*.tf"):
+        if ".terraform" not in path.parts:
+            assert "ACCOUNT_UNUSED_ACCESS" not in path.read_text(encoding="utf-8"), path

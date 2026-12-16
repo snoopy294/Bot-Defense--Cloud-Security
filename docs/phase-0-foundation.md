@@ -32,7 +32,7 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 | Root | Applied by | State key | Owns |
 | --- | --- | --- | --- |
 | `infra/bootstrap` | admin, once | local | state bucket, state KMS key |
-| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, budget |
+| `infra/envs/foundation` | admin, rarely | `envs/foundation/terraform.tfstate` | GitHub OIDC provider, CI deploy and plan roles, operator user + role, permissions boundary, external access analyzer, budget |
 | `infra/envs/dev` | CI (`deploy-dev`) or the operator (`scripts/dev.ps1`) | `envs/dev/terraform.tfstate` | the experiment stack: app, logging, WAF + CloudFront |
 
 The split keeps CI away from what governs CI. The deploy role can write only the dev state
@@ -69,6 +69,16 @@ plan again. Review the new plan and apply only after the size check passes.
 ./scripts/dev.ps1 -Root foundation -Action apply -Profile botdef-admin
 ./scripts/dev.ps1 -Root foundation -Action output -Profile botdef-admin
 ```
+
+Applying foundation as `botdef-admin` creates a free external access analyzer.
+Use the `access_analyzer_arn` output to review active findings.
+
+```powershell
+aws accessanalyzer list-findings-v2 --analyzer-arn <access_analyzer_arn> --filter '{"status":{"eq":["ACTIVE"]}}' --profile botdef-admin --region us-east-1
+```
+
+Treat an active finding on a `botdef-*` role as an incident. Stop CI deploys and
+investigate the role's trust changes in CloudTrail event history.
 
 The admin creates the analyst role without a boundary. Only the operator role
 can assume it. The shared boundary blocks IAM changes to the analyst role.

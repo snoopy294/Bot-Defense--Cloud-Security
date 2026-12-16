@@ -32,3 +32,9 @@ output "guardrail_version" {
   description = "Published version of the analyst guardrail."
   value       = aws_bedrock_guardrail_version.analyst.version
 }
+
+
+output "access_analyzer_arn" {
+  description = "Account external access analyzer for reviewing outside trust."
+  value       = aws_accessanalyzer_analyzer.external.arn
+}
