@@ -6,11 +6,8 @@ Foundation pieces for the analyst CLI (`soc/analyst`). Code: `infra/envs/foundat
 
 - Trust: only `arn:aws:iam::<acct>:role/botdef-operator` (no MFA condition of its own; the
   operator role already required MFA, and role chaining caps the session at 1 h).
-- Carries the `botdef-permissions-boundary`. The boundary gained the analyst allow list
-  (`analyst_allow`) as a source; Athena, Glue and S3 were already inside it through the deploy
-  statements, so the only new boundary grants are `bedrock:InvokeModel` and `bedrock:ApplyGuardrail`.
-- The boundary has **no region condition** (no `aws:RequestedRegion` anywhere in `infra/`), so
-  cross-region inference needs no exemption.
+- An admin creates the analyst role without a permissions boundary. Its inline policy
+  limits actions through the DenyAllButAnalystAllowList NotAction deny.
 - The operator role may `sts:AssumeRole` on it (statement `OperatorAssumeAnalyst` in
   `operator_extra`, which feeds both the operator policy and the boundary).
 - The request-log bucket is SSE-S3 (AES256), so the role needs no KMS permission.
@@ -71,7 +68,8 @@ profile cannot read the foundation state, the plan was refused with a 403 on the
 2. **Apply foundation** (admin; never the operator profile):
    `./scripts/dev.ps1 -Root foundation -Action plan -Profile <admin profile>`, review (expect add:
    role, role policy, guardrail, guardrail version; in place: boundary, operator role policy),
-   then `-Action apply`.
+   then apply only if the printed IAM policy sizes pass the check. Any older
+   foundation.tfplan is stale. Run a fresh plan before applying.
 3. **IAM simulation**, then paste the output under "Simulation output". PowerShell (set `$A`
    to the account id and `$R` to `analyst_role_arn`):
    ```powershell
@@ -93,8 +91,6 @@ profile cannot read the foundation state, the plan was refused with a 403 on the
    ```
    bash equivalent for one check:
    `aws iam simulate-principal-policy --policy-source-arn <analyst_role_arn> --action-names athena:StartQueryExecution --resource-arns arn:aws:athena:us-east-1:<acct>:workgroup/botdef-analytics-dev --query 'EvaluationResults[0].EvalDecision' --output text`
-   (The simulator may report the boundary as a separate decision; the effective decision is the
-   one printed.)
 4. **Tiny Converse call as the analyst role** (after step 1 is done):
    ```
    aws sts assume-role --profile botdef --role-arn <analyst_role_arn> --role-session-name credit-check

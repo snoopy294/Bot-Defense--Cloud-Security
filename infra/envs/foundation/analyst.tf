@@ -1,10 +1,10 @@
 # ---------------------------------------------------------------------------
 # AI SOC analyst role (docs/phase-6-ai-soc.md). Read-only on the request logs
 # through Athena, plus Bedrock Converse behind a prompt-attack guardrail. It can
-# change nothing: no WAF, IAM, Lambda or DynamoDB write, and no S3 delete. Only
-# the botdef-operator role can assume it, and it carries the same permissions
-# boundary as every botdef-* role. The boundary has no region condition, so the
-# cross-region Bedrock calls below need no exemption.
+# change nothing: no WAF, IAM, Lambda or DynamoDB write, and no S3 delete.
+# An admin creates this role without a permissions boundary. Only botdef-operator
+# can assume it. The DenyAllButAnalystAllowList NotAction deny limits its actions.
+# The shared boundary denies bounded roles every IAM action on this role.
 # ---------------------------------------------------------------------------
 locals {
   # The single source of the analyst's allowed actions: the allow statements use the groups, and the
@@ -53,8 +53,7 @@ resource "aws_bedrock_guardrail_version" "analyst" {
   description   = "Initial PROMPT_ATTACK HIGH."
 }
 
-# Allow list. Also a boundary source, or the boundary would silently deny the Bedrock calls
-# (everything else here is already inside the deploy statements).
+# Allow list.
 data "aws_iam_policy_document" "analyst_allow" {
   statement {
     sid = "AnalystAthenaQueries"
@@ -166,7 +165,6 @@ resource "aws_iam_role" "analyst" {
   name                 = local.analyst_role_name
   description          = "Assumed by botdef-operator to run the AI SOC analyst: read request logs via Athena, call Bedrock behind a guardrail."
   assume_role_policy   = data.aws_iam_policy_document.analyst_trust.json
-  permissions_boundary = aws_iam_policy.boundary.arn
   max_session_duration = 3600
 }
 

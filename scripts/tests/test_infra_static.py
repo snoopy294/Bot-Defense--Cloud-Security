@@ -435,11 +435,11 @@ def test_analyst_role_trusts_only_operator_role():
     assert trust.count("principals") == 1 and '"*"' not in trust
 
 
-def test_analyst_role_has_boundary():
+def test_analyst_role_has_no_shared_boundary():
     role = _resource_block(ANALYST, "aws_iam_role", "analyst")
     assert "local.analyst_role_name" in role
     assert 'analyst_role_name = "botdef-analyst"' in _analyst_text()
-    assert "permissions_boundary = aws_iam_policy.boundary.arn" in role
+    assert not re.search(r"^\s*permissions_boundary\s*=", role, re.M)
     assert "analyst_trust" in role
 
 
@@ -523,18 +523,34 @@ def test_analyst_can_cancel_its_timed_out_queries():
     assert "athena:StopQueryExecution" in _analyst_actions()["athena"]
 
 
-def test_boundary_protects_analyst_role_from_bounded_roles():
-    # botdef-analyst matches botdef-*, which the deploy/operator statements may rewrite.
+def test_boundary_still_denies_analyst_role_changes():
     statements = _policy_statements("infra/envs/foundation/main.tf", "boundary")
-    deny = [s for s in statements if re.search(r'sid\s*=\s*"DenyFoundationRoleChanges"', s)][0]
-    assert "local.analyst_role_arn" in deny and re.search(r'actions\s*=\s*\["iam:\*"\]', deny)
+    assert any(re.search(r'effect\s*=\s*"Deny"', s) and re.search(r'actions\s*=\s*\["iam:\*"\]', s)
+               and "local.analyst_role_arn" in s for s in statements)
 
 
-def test_analyst_is_inside_boundary_and_reachable_from_operator():
-    boundary = _braced((ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8"),
-                       (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
-                       .index('data "aws_iam_policy_document" "boundary"'))
-    assert "data.aws_iam_policy_document.analyst_allow.json" in boundary
+def test_boundary_excludes_analyst_allow():
+    text = (ROOT / "infra/envs/foundation/main.tf").read_text(encoding="utf-8")
+    boundary = _braced(text, text.index('data "aws_iam_policy_document" "boundary"'))
+    sources = re.search(r"source_policy_documents\s*=\s*\[([^]]+)\]", boundary).group(1)
+    assert "analyst_allow" not in sources
+    for name in ("deploy", "workload_runtime", "operator_extra"):
+        assert f"data.aws_iam_policy_document.{name}.json" in sources
+
+
+def test_boundary_sources_have_no_sids():
+    for name in ("deploy", "workload_runtime", "operator_extra", "boundary"):
+        filename = "operator.tf" if name == "operator_extra" else "main.tf"
+        text = (ROOT / "infra/envs/foundation" / filename).read_text(encoding="utf-8")
+        doc = _braced(text, text.index(f'data "aws_iam_policy_document" "{name}"'))
+        assert not re.search(r"^\s*sid\s*=", doc, re.M), name
+
+
+def test_dev_wrapper_checks_foundation_policy_sizes():
+    assert "check_policy_sizes.py" in (ROOT / "scripts/dev.ps1").read_text(encoding="utf-8")
+
+
+def test_analyst_reachable_from_operator():
     extra = "\n".join(_policy_statements("infra/envs/foundation/operator.tf", "operator_extra"))
     assert '"sts:AssumeRole"' in extra and "local.analyst_role_arn" in extra
     outputs = (ROOT / "infra/envs/foundation/outputs.tf").read_text(encoding="utf-8")

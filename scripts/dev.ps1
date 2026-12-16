@@ -46,7 +46,13 @@ $terraformAction = {
     $ErrorActionPreference = 'Continue'
     switch ($Action) {
         'init'    { terraform init -input=false '-backend-config=backend.hcl' -lockfile=readonly }
-        'plan'    { terraform plan -input=false @planArgs '-out' $planFile }
+        'plan' {
+            terraform plan -input=false @planArgs '-out' $planFile
+            if ($LASTEXITCODE -eq 0 -and $Root -eq 'foundation') {
+                terraform show -json $planFile | python (Join-Path $PSScriptRoot 'check_policy_sizes.py') -
+                if ($LASTEXITCODE -ne 0) { throw "Policy size check failed; do not apply $planFile." }
+            }
+        }
         'apply'   { terraform apply -input=false $planFile }
         # Interactive confirmation. Dev only (refused for the foundation above).
         'destroy' { terraform destroy @planArgs }

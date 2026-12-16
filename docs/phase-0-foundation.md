@@ -57,14 +57,22 @@ Copy that output into `infra/envs/foundation/backend.hcl` and `infra/envs/dev/ba
 ```powershell
 cd ../envs/foundation
 copy terraform.tfvars.example terraform.tfvars   # github_repo, email, state_kms_key_arn
-terraform init -backend-config=backend.hcl
-terraform plan
-terraform apply
-terraform output             # github_actions_role_arn, operator_role_arn, boundary_policy_arn
+cd ../../..
+./scripts/dev.ps1 -Root foundation -Action init -Profile botdef-admin
+./scripts/dev.ps1 -Root foundation -Action plan -Profile botdef-admin
 ```
 
-Or `./scripts/dev.ps1 -Root foundation -Action init|plan|apply -Profile <admin profile>`. The
-operator role cannot plan this root, by design: the boundary denies it reads on its own role.
+The plan prints IAM policy sizes. Treat every older `foundation.tfplan` as stale and
+plan again. Review the new plan and apply only after the size check passes.
+
+```powershell
+./scripts/dev.ps1 -Root foundation -Action apply -Profile botdef-admin
+./scripts/dev.ps1 -Root foundation -Action output -Profile botdef-admin
+```
+
+The admin creates the analyst role without a boundary. Only the operator role
+can assume it. The shared boundary blocks IAM changes to the analyst role.
+The operator role cannot plan this root, by design: the boundary denies it reads on its own role.
 
 **Accounts where the dev root owned these resources** (before 2026-12-14) were migrated once: the
 foundation adopted the OIDC provider, deploy role and policy, boundary and budget with `import {}`
