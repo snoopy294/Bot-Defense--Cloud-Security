@@ -1,5 +1,27 @@
 # Audit Remediation Implementation Plan
 
+## Local work complete
+
+Tasks 0 through 9 are complete on `fix/audit-remediation`. The baseline passed 354 tests.
+The final run passed **384 tests** (75 app, 18 monitor, 291 combined). Terraform formatting
+and validation passed for foundation, dev and lab. Task 3 used the installed `uv`-managed
+Python 3.12.13 for the fresh environment because the Windows launcher could not find it.
+
+Task 7 exposed an outdated test that required one state policy statement. The revised test
+checks the exact grants for each object. Only the lock file permits deletion.
+
+## Pending owner actions
+
+No AWS calls or deployments were made. See the [owner hand-off](../../audit-remediation-status.md)
+for commands and the optional archived-results check.
+
+1. Generate a fresh foundation plan as `botdef-admin`. Verify the rendered policy sizes pass
+   and the plan includes the `ACCOUNT` Access Analyzer.
+2. Apply the reviewed plan only after the Bedrock account-verification hold clears.
+3. Deploy dev when next needed to activate the cart IAM change.
+
+## Original execution instructions
+
 > **For Codex (or any agent executing this):** Work through the tasks in order, one commit per task.
 > Each task is test-first: write the failing test, watch it fail, then make it pass. Do not
 > start a task until the previous task's verification step passes. If a step's "Expected"
@@ -86,13 +108,15 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
 
 ### Task 0: Branch
 
-- [ ] **Step 1:** `git switch -c fix/audit-remediation` (from `docs/phase-6-design`). Run the three
+- [x] **Step 1:** `git switch -c fix/audit-remediation` (from `docs/phase-6-design`). Run the three
   pytest commands from Global Constraints. Expected: all pass (baseline ~354 tests). If not,
   stop and report.
 
 ---
 
 ### Task 1: Shrink the shared permissions boundary and add a plan-based size check (F01)
+
+Completed locally in `13a9134`.
 
 **Files:**
 - Modify: `infra/envs/foundation/main.tf` (boundary `source_policy_documents`, sids in `deploy`, `workload_runtime`, `boundary`)
@@ -113,7 +137,7 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - `main(argv: list[str] | None = None) -> int`: one positional argument, a path or `-` for stdin;
     prints each error/warning and every measured size; returns 1 if there are errors, else 0
 
-- [ ] **Step 1: Write failing tests** in `scripts/tests/test_check_policy_sizes.py`. Build tiny
+- [x] **Step 1: Write failing tests** in `scripts/tests/test_check_policy_sizes.py`. Build tiny
   plan dicts by hand: `{"resource_changes": [{"address": ..., "type": ..., "change": {"actions": [...], "after": {...}, "after_unknown": {...}}}]}`.
   - `test_policy_size_ignores_whitespace`: `policy_size('{ "a" : 1 }') == 7`
   - `test_managed_policy_over_limit_is_error`: an `aws_iam_policy` whose `after.policy` is 6,145
@@ -126,18 +150,18 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - `test_deleted_resources_ignored`: `actions == ["delete"]` → no errors
   - `test_main_reads_stdin(monkeypatch, capsys)`: `main(["-"])` with a passing plan on stdin returns 0
 
-- [ ] **Step 2: Run them.** `python -m pytest -q scripts/tests/test_check_policy_sizes.py`.
+- [x] **Step 2: Run them.** `python -m pytest -q scripts/tests/test_check_policy_sizes.py`.
   Expected: fails (module not found).
 
-- [ ] **Step 3: Implement `scripts/check_policy_sizes.py`.** Use only the standard library. Check
+- [x] **Step 3: Implement `scripts/check_policy_sizes.py`.** Use only the standard library. Check
   `aws_iam_policy` (managed) individually. Group `aws_iam_role_policy` by `after.role`, falling back
   to the address if the role is unknown, and check the sum. Skip only `delete` and `read`
   actions. Check `no-op` changes too, using `change.after`, because an unchanged policy is still
   live and counts toward a role's inline total. Add `if __name__ == "__main__": raise SystemExit(main())`.
 
-- [ ] **Step 4: Run the tests.** Expected: pass.
+- [x] **Step 4: Run the tests.** Expected: pass.
 
-- [ ] **Step 5: Write failing static guards** in `scripts/tests/test_infra_static.py`:
+- [x] **Step 5: Write failing static guards** in `scripts/tests/test_infra_static.py`:
   - `test_boundary_excludes_analyst_allow`: the `boundary` document's `source_policy_documents`
     list does not contain `analyst_allow`, and still contains `deploy`, `workload_runtime`, `operator_extra`
   - `test_boundary_sources_have_no_sids`: none of the `deploy`, `workload_runtime`,
@@ -150,7 +174,7 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - `test_dev_wrapper_checks_foundation_policy_sizes`: `scripts/dev.ps1` contains `check_policy_sizes.py`
   Run: expected failures for the new guards.
 
-- [ ] **Step 6: Edit Terraform.**
+- [x] **Step 6: Edit Terraform.**
   - `main.tf`: remove `data.aws_iam_policy_document.analyst_allow.json` from the boundary's
     `source_policy_documents`. Replace every `sid = "Name"` in `deploy`, `workload_runtime` and
     `boundary` with a comment line `# Name` above the statement (keep any existing comment).
@@ -163,25 +187,27 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
     role any IAM action on it. Remove the "Also a boundary source" sentence above `analyst_allow`.
   - Leave `analyst_allow` / `analyst_permissions` statements and their sids unchanged.
 
-- [ ] **Step 7: Wire the check into `scripts/dev.ps1`.** In the `'plan'` branch, when
+- [x] **Step 7: Wire the check into `scripts/dev.ps1`.** In the `'plan'` branch, when
   `$Root -eq 'foundation'` and the plan exit code is 0, run
   `terraform show -json $planFile | python (Join-Path $PSScriptRoot 'check_policy_sizes.py') -`
   and throw `"Policy size check failed; do not apply $planFile."` on a nonzero exit. Keep
   `$ErrorActionPreference = 'Continue'` semantics inside the block. Do not run the script.
 
-- [ ] **Step 8: Docs.** In `docs/phase-0-foundation.md` (foundation apply section) and
+- [x] **Step 8: Docs.** In `docs/phase-0-foundation.md` (foundation apply section) and
   `docs/phase-6-ai-soc.md` (owner checkpoints): the foundation plan now prints policy sizes and
   must pass the size check before `apply`; any older saved `foundation.tfplan` is stale and must
   be re-planned. Correct any statement that the analyst role carries the shared boundary.
 
-- [ ] **Step 9: Verify.** All three pytest commands pass; `terraform fmt -check -recursive infra`;
+- [x] **Step 9: Verify.** All three pytest commands pass; `terraform fmt -check -recursive infra`;
   `terraform -chdir=infra/envs/foundation validate`.
 
-- [ ] **Step 10: Commit.** `fix(iam): keep the shared boundary under the 6,144-char limit; check policy sizes after foundation plans`
+- [x] **Step 10: Commit.** `fix(iam): keep the shared boundary under the 6,144-char limit; check policy sizes after foundation plans`
 
 ---
 
 ### Task 2: Cart retries can read their reservation; one expiry rule (F02, F03)
+
+Completed locally in `2c5a80c`.
 
 **Files:**
 - Modify: `infra/modules/app/iam.tf:82-110` (cart role)
@@ -190,13 +216,13 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
 - Modify: `scripts/tests/test_infra_static.py`
 - Modify: `app/README.md:11-16` (retry guarantee)
 
-- [ ] **Step 1: Failing static test** `test_cart_role_can_read_reservations_for_replay`: extract the
+- [x] **Step 1: Failing static test** `test_cart_role_can_read_reservations_for_replay`: extract the
   `aws_iam_role_policy.cart` block; the statement whose `Resource = aws_dynamodb_table.reservations.arn`
   has actions exactly `["dynamodb:PutItem", "dynamodb:GetItem"]` (no Query/Scan/UpdateItem/DeleteItem),
   and no statement in the cart policy grants any action on `aws_dynamodb_table.orders`. Add a
   comment in the test: `app/cart/handler.py::_replay` calls `get_item` on the reservations table.
 
-- [ ] **Step 2: Failing handler tests** in `app/tests/test_cart.py`, reusing `_seed`, `_keyed`
+- [x] **Step 2: Failing handler tests** in `app/tests/test_cart.py`, reusing `_seed`, `_keyed`
   and `_stock_of`. Freeze time by monkeypatching `time.time` in the cart handler module to a
   fixed `NOW` before both calls:
   - `test_replay_one_second_before_expiry_succeeds`: set the reservation `ttl` to `NOW + 1` → replay 201, same id, stock decremented once
@@ -205,23 +231,25 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
     `reservation_id` (the id is derived from session and key), stock decremented twice. This pins
     the documented limit of the retry guarantee.
 
-- [ ] **Step 3: Run** `python -m pytest -q tests/test_cart.py` in `app/`. Expected: only
+- [x] **Step 3: Run** `python -m pytest -q tests/test_cart.py` in `app/`. Expected: only
   `test_replay_at_exact_expiry_is_expired` fails (the other two pin current behavior), plus the static test.
 
-- [ ] **Step 4: Implement.** In `_replay`, use `if int(item["ttl"]) <= now:` so it matches checkout's
+- [x] **Step 4: Implement.** In `_replay`, use `if int(item["ttl"]) <= now:` so it matches checkout's
   `now >= ttl`. In `iam.tf`, add `"dynamodb:GetItem"` to the reservations statement and update the
   role's header comment.
 
-- [ ] **Step 5: README.** In `app/README.md`, state that a retry with the same `Idempotency-Key`
+- [x] **Step 5: README.** In `app/README.md`, state that a retry with the same `Idempotency-Key`
   returns the same reservation only while the hold is live (expiry is exclusive at `ttl`). After
   DynamoDB TTL deletes the item, the same key can create a new hold if stock and limits allow.
 
-- [ ] **Step 6: Verify** (all suites, fmt, `validate` for `infra/envs/dev` and `infra/envs/lab`).
+- [x] **Step 6: Verify** (all suites, fmt, `validate` for `infra/envs/dev` and `infra/envs/lab`).
   **Commit:** `fix(cart): grant the replay read on reservations; expire replays at ttl like checkout`
 
 ---
 
 ### Task 3: Reproducible CI dependencies and Terraform floor (F11, F12)
+
+Completed locally in `a5ac461`.
 
 **Files:**
 - Modify: `requirements-dev.lock` (regenerated, never hand-edited)
@@ -230,7 +258,7 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
 - Modify: `README.md:48` (bootstrap line)
 - Modify: `scripts/tests/test_infra_static.py`
 
-- [ ] **Step 1: Failing tests** in `test_infra_static.py`:
+- [x] **Step 1: Failing tests** in `test_infra_static.py`:
   - `test_lock_satisfies_declared_minimums`: parse `app/requirements.txt` and
     `pokemon-monitor/requirements.txt` with `packaging.requirements.Requirement` (skip blanks and
     comments), parse `name==version` pins from `requirements-dev.lock`, and assert each pinned
@@ -242,16 +270,16 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - Extend the existing lock-table assertions: `README.md` does not contain `lock table`
   Run: expect 4 failures.
 
-- [ ] **Step 2: Regenerate the lock** exactly as its header says:
+- [x] **Step 2: Regenerate the lock** exactly as its header says:
   `uv pip compile requirements-dev.in --python-version 3.12 --universal --generate-hashes --output-file requirements-dev.lock`.
   This needs network access to PyPI. **If `uv` or the network is unavailable, stop this task,
   leave the lock untouched, and report it.** Do not edit hashes by hand.
 
-- [ ] **Step 3: Edits.** Add `"soc/**"` to the push paths. Set `required_version = ">= 1.11"` in both
+- [x] **Step 3: Edits.** Add `"soc/**"` to the push paths. Set `required_version = ">= 1.11"` in both
   remote-state roots (S3-native `use_lockfile` locking; CI pins 1.14.7). Change README line 48 to
   say bootstrap creates the state bucket and KMS key and that locking uses S3 lock files.
 
-- [ ] **Step 4: Verify** in a fresh venv:
+- [x] **Step 4: Verify** in a fresh venv:
   `py -3.12 -m venv .venv-check; .venv-check/Scripts/python -m pip install --require-hashes -r requirements-dev.lock`,
   then run the three suites with that interpreter. Delete `.venv-check` afterwards (do not commit it).
   **Commit:** `build: regenerate the dev lock to the declared minimums; run CI on soc pushes; require Terraform 1.11`
@@ -260,31 +288,35 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
 
 ### Task 4: IAM Access Analyzer for outside trust (new)
 
+Completed locally in `b82b392`.
+
 **Files:**
 - Create: `infra/envs/foundation/access_analyzer.tf`
 - Modify: `infra/envs/foundation/outputs.tf`
 - Modify: `docs/phase-0-foundation.md`
 - Modify: `scripts/tests/test_infra_static.py`
 
-- [ ] **Step 1: Failing test** `test_access_analyzer_is_free_external_access_type`: the file defines
+- [x] **Step 1: Failing test** `test_access_analyzer_is_free_external_access_type`: the file defines
   exactly one `aws_accessanalyzer_analyzer`, with `analyzer_name = "botdef-external-access"` and
   `type = "ACCOUNT"` (exactly; `ACCOUNT_UNUSED_ACCESS` is billed and must not appear anywhere in `infra/`).
 
-- [ ] **Step 2: Implement** the resource with a header comment: the deploy role may create and
+- [x] **Step 2: Implement** the resource with a header comment: the deploy role may create and
   re-trust `botdef-*` roles under the boundary, and a boundary limits permissions, not who may
   assume the role, so this analyzer flags any role or bucket reachable from outside the account.
   The external-access analyzer has no charge. Add output `access_analyzer_arn`.
 
-- [ ] **Step 3: Docs** (`phase-0-foundation.md`, foundation section): it is applied with the
+- [x] **Step 3: Docs** (`phase-0-foundation.md`, foundation section): it is applied with the
   foundation root as `botdef-admin`. To review findings, run
   `aws accessanalyzer list-findings-v2 --analyzer-arn <access_analyzer_arn> --filter '{"status":{"eq":["ACTIVE"]}}' --profile botdef-admin --region us-east-1`.
   An active finding on a `botdef-*` role is an incident: stop CI deploys and investigate in CloudTrail event history.
 
-- [ ] **Step 4: Verify** (suites, fmt, foundation `validate`). **Commit:** `feat(foundation): free IAM Access Analyzer flags botdef roles trusted from outside the account`
+- [x] **Step 4: Verify** (suites, fmt, foundation `validate`). **Commit:** `feat(foundation): free IAM Access Analyzer flags botdef roles trusted from outside the account`
 
 ---
 
 ### Task 5: Lab identity and secret-handling guidance (F04, F09)
+
+Completed locally in `8c96130`.
 
 **Files:**
 - Modify: `scripts/lab.ps1`
@@ -293,7 +325,7 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
 - Modify: `docs/experiment-runbook.md:34-40`
 - Modify: `scripts/tests/test_infra_static.py`
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `test_lab_script_refuses_operator_profile`: `scripts/lab.ps1` has `[string]$Profile = 'botdef-admin'`
     and, before any Terraform call, a check that throws when `$Profile -eq 'botdef'`
     (match the text `if ($Profile -eq 'botdef')` followed by `throw`)
@@ -303,10 +335,10 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - `test_docs_do_not_keep_root_as_admin_profile`: `docs/phase-0-foundation.md` does not contain `Keep root under its own profile`
   Run: expect 3 failures.
 
-- [ ] **Step 2: `lab.ps1`.** Default `-Profile` to `botdef-admin`. Before `Push-Location`, for actions
+- [x] **Step 2: `lab.ps1`.** Default `-Profile` to `botdef-admin`. Before `Push-Location`, for actions
   other than `init` and `output`, throw: `"The botdef operator role cannot create the lab's unbounded roles or its budget. Use -Profile botdef-admin."`
 
-- [ ] **Step 3: Docs.**
+- [x] **Step 3: Docs.**
   - `temporary-aws-lab.md` step 1: `aws login --profile botdef-admin --region us-east-1`, with one
     sentence on why (the operator role is limited to the dev stack's boundary).
   - `phase-0-foundation.md` §1 and §2c: `botdef-admin` must be an IAM admin user (or IAM Identity
@@ -322,11 +354,13 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - Search `docs/` (same exclusions as the test) for any other `put-parameter ... --value` or
     root-profile instruction and fix it the same way.
 
-- [ ] **Step 4: Verify** (suites). **Commit:** `docs(ops): lab runs as botdef-admin; no root CLI profile; admin secret never on the command line`
+- [x] **Step 4: Verify** (suites). **Commit:** `docs(ops): lab runs as botdef-admin; no root CLI profile; admin secret never on the command line`
 
 ---
 
 ### Task 6: Refuse unreliable evidence (F05, F14)
+
+Completed locally in `9720dfd`.
 
 **Files:**
 - Modify: `soc/calibrate.py:17-62`
@@ -345,7 +379,7 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   `"unknown_outcomes"` (`/cart` or `/checkout` rows with status 200/201 and `app_outcome is None`).
   `"reservations"` excludes replays.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - `test_calibrate_empty_inputs_insufficient`: `calibrate([], {}, GRID)` → `insufficient == "no_labeled_humans"`, no `chosen`
   - `test_calibrate_single_class_insufficient`: `_scenario(False)` with the human removed from
     `truth` → `"no_labeled_humans"`; with the bots removed → `"no_labeled_cycling"`
@@ -357,12 +391,12 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - In `test_summarize.py`: `test_replays_and_unknown_outcomes_reported_separately`
   Run: expect failures.
 
-- [ ] **Step 2: Implement.** In `calibrate`, read `human_n` / `recall_n` from the first grid point
+- [x] **Step 2: Implement.** In `calibrate`, read `human_n` / `recall_n` from the first grid point
   (they do not vary by point) and return `insufficient` before choosing when either is 0, or when
   every zero-FP point has `recall_successes == 0`. In `main`, when `insufficient` is present, write
   the file, print the reason, and return 1. Implement `match_rates` and `_stats` per the Interfaces block.
 
-- [ ] **Step 3: Verify** (suites). Do not regenerate archived outputs. In `docs/experiment-runbook.md`'s
+- [x] **Step 3: Verify** (suites). Do not regenerate archived outputs. In `docs/experiment-runbook.md`'s
   analysis section, add one line: `app_match_rate` and `unknown_outcomes` must be reported with results.
   **Commit:** `fix(analysis): report insufficient calibration evidence; separate replays, unknown outcomes and app coverage`
 
@@ -370,13 +404,15 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
 
 ### Task 7: Narrow state deletion and plan-role log reads (F07, F08)
 
+Completed locally in `f1b07c7`.
+
 **Files:**
 - Modify: `infra/envs/foundation/main.tf` (`StateObjects` statement)
 - Modify: `infra/envs/foundation/ci_plan.tf` (`plan_permissions`)
 - Modify: `scripts/tests/test_infra_static.py:133-136` and `test_plan_role_is_read_only_and_main_only`
 - Modify: `docs/phase-0-foundation.md`
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - Rewrite the state assertion: among `deploy` statements, `s3:DeleteObject` appears in exactly one
     statement, whose only resource is `.../envs/dev/terraform.tfstate.tflock`; a separate statement
     grants `s3:GetObject` and `s3:PutObject` on `.../envs/dev/terraform.tfstate`. Keep the "nothing
@@ -384,28 +420,30 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - In the plan-role test, require a deny on `"*"` for `logs:GetLogEvents`, `logs:FilterLogEvents`,
     `logs:StartQuery`, `logs:GetQueryResults`, `logs:StartLiveTail`, `logs:Unmask`.
 
-- [ ] **Step 2: Implement.** Split the statement (comment-labelled, no `sid`, per Task 1). Add
+- [x] **Step 2: Implement.** Split the statement (comment-labelled, no `sid`, per Task 1). Add
   the `NoLogContent` deny to `plan_permissions` (a sid there is fine: it is an inline policy, not a boundary source).
   Budget check: the split adds roughly 150 characters to the boundary (Task 1 estimate ~5,416), so it stays under the 5,800 warning line.
 
-- [ ] **Step 3: Docs.** In `phase-0-foundation.md`, wherever the plan role is described: plan
+- [x] **Step 3: Docs.** In `phase-0-foundation.md`, wherever the plan role is described: plan
   credentials can decrypt dev state, and dev state holds the CloudFront origin secret, so treat the
   plan role as sensitive. Only `main` can assume it. Rotate the origin secret
   (`terraform apply -replace=random_password.<name>` in dev; use the actual resource name from
   `infra/envs/dev/main.tf`) if its exposure is suspected. Remove any wording claiming the plan role cannot reach secrets.
 
-- [ ] **Step 4: Verify** (suites, fmt, foundation `validate`). **Commit:** `fix(iam): deploy role may delete only the dev lock file; plan role cannot read log content`
+- [x] **Step 4: Verify** (suites, fmt, foundation `validate`). **Commit:** `fix(iam): deploy role may delete only the dev lock file; plan role cannot read log content`
 
 ---
 
 ### Task 8: Missing token usage is charged at worst case (F13)
+
+Completed locally in `03ba824`.
 
 **Files:**
 - Modify: `soc/analyst/run.py:84-87, 128-147` and the totals loop near line 381
 - Modify: `soc/tests/test_analyst.py`
 - Modify: `docs/phase-6-ai-soc.md`
 
-- [ ] **Step 1: Failing tests** (use `FakeBedrock`, `final_turn`, `run`):
+- [x] **Step 1: Failing tests** (use `FakeBedrock`, `final_turn`, `run`):
   - `test_missing_usage_charged_as_worst_case`: a final turn with `"usage"` deleted → `usage["input_tokens"]`
     equals the `spend.est_tokens(...)` estimate for that request (assert `> 0`),
     `usage["output_tokens"] == max_tokens` used for the call, and `usage["usage_estimated"] == 1`
@@ -413,22 +451,24 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   - `test_reported_usage_not_marked_estimated`: normal turn → `usage_estimated == 0`
   - Run: expect failures.
 
-- [ ] **Step 2: Implement.** Initialize `"usage_estimated": 0` in the usage dict. Compute the
+- [x] **Step 2: Implement.** Initialize `"usage_estimated": 0` in the usage dict. Compute the
   token estimate before every call, even without a budget. For each of `inputTokens` / `outputTokens`
   that is missing or not an int, add the estimate / `max_tokens` and set a flag that increments
   `usage_estimated` once per call. Include `usage_estimated` in the CLI totals and `usage.json`.
 
-- [ ] **Step 3: Docs.** In `phase-6-ai-soc.md`'s spend section: the ledger is an estimate, not a
+- [x] **Step 3: Docs.** In `phase-6-ai-soc.md`'s spend section: the ledger is an estimate, not a
   hard cap. Run one analyst run at a time (prior spend is read once at start). The AWS bill is the
   final authority, and missing usage is charged at worst case.
 
-- [ ] **Step 4: Verify** (suites). **Commit:** `fix(analyst): charge missing token usage at worst case and count estimated calls`
+- [x] **Step 4: Verify** (suites). **Commit:** `fix(analyst): charge missing token usage at worst case and count estimated calls`
 
 ---
 
 ### Task 9: Hand-off note
 
-- [ ] **Step 1:** Create `docs/audit-remediation-status.md`, under 40 lines: a table of finding →
+Completed locally in `182b55f`.
+
+- [x] **Step 1:** Create `docs/audit-remediation-status.md`, under 40 lines: a table of finding →
   task → commit hash → status. List the owner-only steps still pending, in order:
   1. `./scripts/dev.ps1 -Root foundation -Action plan -Profile botdef-admin`; confirm the size check
      passes and the plan includes the Access Analyzer.
@@ -436,4 +476,4 @@ Failure modes no existing test covers. Each has a test in the task that owns it:
   3. Run the dev deploy when next needed (the cart IAM change ships with it).
   4. Optionally re-run `experiment.summarize` on archived joins to confirm the totals are unchanged.
   List the out-of-scope items from Decision 7.
-- [ ] **Step 2: Commit.** `docs: audit remediation status and owner hand-off`. Run `git log --oneline docs/phase-6-design..HEAD` and report it.
+- [x] **Step 2: Commit.** `docs: audit remediation status and owner hand-off`. Run `git log --oneline docs/phase-6-design..HEAD` and report it.
