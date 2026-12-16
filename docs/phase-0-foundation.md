@@ -22,10 +22,10 @@ Verify: `terraform -version`, `aws --version`, `checkov --version`, `trivy --ver
 1. Sign up at https://aws.amazon.com/free/ and choose the **free account plan** (it cannot incur
    cash charges until you manually upgrade; gives ~$100 credits). A card is required for identity
    only.
-2. Do **not** use the root user for daily work. Create an IAM admin user (or IAM Identity Center
-   user), enable MFA on both root and that user.
-3. Configure the CLI locally: `aws configure` (or `aws configure sso`). Confirm with
-   `aws sts get-caller-identity`.
+2. Enable MFA on root and reserve it for account-level tasks that require it, such as
+   billing or account settings. Never use root as a CLI profile.
+3. Configure `botdef-admin` for an IAM admin user or IAM Identity Center admin with MFA.
+   Confirm with `aws sts get-caller-identity --profile botdef-admin`.
 
 ## 2. Three Terraform roots, applied in order
 
@@ -95,7 +95,8 @@ foundation first (5 to import, 0 to destroy), then dev (0 to destroy).
 
 1. In the console, as an admin, give the `botdef-operator` user a password and an MFA device.
    Neither goes through Terraform, so neither reaches state. A passkey works.
-2. Keep root under its own profile (`botdef-admin`) for the bootstrap and foundation roots.
+2. Use the MFA-protected `botdef-admin` IAM or Identity Center admin profile for bootstrap
+   and foundation. Never configure a root CLI profile.
    Add an empty `botdef-user` profile, run `aws login --profile botdef-user` as the IAM user,
    then point the `botdef` profile at the role:
 

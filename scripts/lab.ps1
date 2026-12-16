@@ -2,11 +2,16 @@ param(
     [Parameter(Mandatory=$true)]
     [ValidateSet('init', 'plan', 'apply', 'destroy', 'output')]
     [string]$Action,
-    [string]$Profile = 'botdef'
+    [string]$Profile = 'botdef-admin'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'botdef-credentials.ps1')
 $labRoot = Join-Path $PSScriptRoot '../infra/envs/lab'
+if ($Action -notin @('init', 'output')) {
+    if ($Profile -eq 'botdef') {
+        throw "The botdef operator role cannot create the lab's unbounded roles or its budget. Use -Profile botdef-admin."
+    }
+}
 $terraformAction = {
     # Success is terraform's exit code. Under 'Stop', a caller that redirects stderr
     # (2>&1, a log pipeline) turns any stderr line into a terminating error, which once

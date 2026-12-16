@@ -36,8 +36,30 @@ $date = Get-Date -Format 'yyyy-MM-dd'
    ```powershell
    aws ssm get-parameter --name /botdef/admin-secret --region us-east-1 --profile botdef --query Parameter.Name
    ```
-   If it is missing, create it with `aws ssm put-parameter --name /botdef/admin-secret --type SecureString --value <type it yourself> --region us-east-1 --profile botdef`.
-   Don't paste the value into a file or a chat, and clear your shell history afterwards.
+   If the parameter is missing, create it as `botdef-admin`. The operator can read it
+   but cannot write it. Generate the value locally and remove the temporary file even
+   if the command fails.
+
+   ```powershell
+   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+   $tmp = [IO.Path]::GetTempFileName()
+   try {
+       $bytes = New-Object byte[] 32
+       $rng.GetBytes($bytes)
+       $json = @{
+           Name = '/botdef/admin-secret'
+           Type = 'SecureString'
+           Value = [Convert]::ToBase64String($bytes)
+       } | ConvertTo-Json
+       [IO.File]::WriteAllText($tmp, $json, [Text.UTF8Encoding]::new($false))
+       aws ssm put-parameter --cli-input-json "file://$tmp" --region us-east-1 --profile botdef-admin
+       if ($LASTEXITCODE -ne 0) { throw "Parameter creation failed." }
+   } finally {
+       $rng.Dispose()
+       Remove-Item -LiteralPath $tmp
+       Remove-Variable json, bytes -ErrorAction SilentlyContinue
+   }
+   ```
 4. Nothing is left over from the temporary lab (both must be empty):
    ```powershell
    terraform -chdir=infra/envs/lab state list

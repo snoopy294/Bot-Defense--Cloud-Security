@@ -24,7 +24,8 @@ The full dev root keeps its CloudFront origin check and longer retention default
 
 ## Deploy (PowerShell, repository root)
 
-1. Run `aws login --profile botdef --region us-east-1`.
+1. Run `aws login --profile botdef-admin --region us-east-1`. The operator role is
+   limited to the dev stack boundary and cannot create the lab roles or budget.
 2. Copy `infra/envs/lab/terraform.tfvars.example` to `terraform.tfvars` in that same
    directory and set the alert email, unless a local file already exists.
 3. Run:

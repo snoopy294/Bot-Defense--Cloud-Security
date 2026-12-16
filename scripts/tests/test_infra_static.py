@@ -633,3 +633,25 @@ def test_access_analyzer_is_free_external_access_type():
     for path in infra.rglob("*.tf"):
         if ".terraform" not in path.parts:
             assert "ACCOUNT_UNUSED_ACCESS" not in path.read_text(encoding="utf-8"), path
+
+
+def test_lab_script_refuses_operator_profile():
+    script = (ROOT / "scripts/lab.ps1").read_text(encoding="utf-8")
+    assert "[string]$Profile = 'botdef-admin'" in script
+    before = script[:script.index("terraform init")]
+    assert re.search(r"if \(\$Profile -eq 'botdef'\)\s*\{\s*throw", before)
+
+
+def test_docs_never_pass_secret_values_on_the_command_line():
+    for path in (ROOT / "docs").rglob("*.md"):
+        if {"superpowers", "security-review-2026-12-13"} & set(path.parts):
+            continue
+        if re.search(r"-results-\d{4}-\d{2}-\d{2}", path.name):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            assert not ("put-parameter" in line and "--value" in line), (path, number)
+
+
+def test_docs_do_not_keep_root_as_admin_profile():
+    text = (ROOT / "docs/phase-0-foundation.md").read_text(encoding="utf-8")
+    assert "Keep root under its own profile" not in text
