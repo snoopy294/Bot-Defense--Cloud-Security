@@ -5,8 +5,8 @@
 #
 # Effective permissions = ReadOnlyAccess ∩ the botdef boundary: the reads the
 # deploy role could do, no writes. The plan runs with -lock=false, so it needs
-# no lock-table write. Explicit denies keep data the plan never needs out of
-# reach: the app secret, app table items, and the request logs. The one allow
+# no lock file write. Explicit denies keep data the plan never needs out of
+# reach: the SSM admin token, table items, and the request logs. The one allow
 # beyond ReadOnlyAccess is kms:Decrypt on the state key.
 # ---------------------------------------------------------------------------
 locals {
@@ -75,6 +75,16 @@ data "aws_iam_policy_document" "plan_permissions" {
     effect    = "Deny"
     actions   = ["s3:GetObject*"]
     resources = ["arn:aws:s3:::botdef-logs-*/*"]
+  }
+
+  statement {
+    sid    = "NoLogContent"
+    effect = "Deny"
+    actions = [
+      "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery",
+      "logs:GetQueryResults", "logs:StartLiveTail", "logs:Unmask",
+    ]
+    resources = ["*"]
   }
 
   # Read state, never write it (the boundary would allow dev state writes).

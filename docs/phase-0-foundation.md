@@ -142,8 +142,11 @@ copy terraform.tfvars.example terraform.tfvars   # budget_alert_email
 5. Push to `main`. `project-checks` runs with no credentials. `deploy-dev` (manual dispatch
    from `main`, with a condition) plans first with the read-only plan role, no approval needed:
    that role trusts only `ref:refs/heads/main`, has `ReadOnlyAccess` capped by the boundary,
-   may decrypt state but not write it, and is denied the app secret, table items and request
-   logs. The plan runs with `-lock=false` because the role can't write the S3 lock file. With
+   and cannot write state or read the SSM admin token, table items or request logs.
+   **Treat plan credentials as sensitive.** They can decrypt dev state, which contains
+   the CloudFront origin secret. If you suspect exposure, rotate it in `infra/envs/dev`
+   with `terraform apply -replace=random_password.origin` using the active condition.
+   The plan runs with `-lock=false` because the role can't write the S3 lock file. With
    `apply` set, the `apply` job then waits for your approval in the `dev` environment, assumes
    the deploy role, plans again with the lock, and applies. Confirm there are **zero** access
    keys stored anywhere.

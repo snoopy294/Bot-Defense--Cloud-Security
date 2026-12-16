@@ -132,13 +132,16 @@ data "aws_iam_policy_document" "deploy" {
     resources = [local.state_bucket_arn]
   }
 
-  # StateObjects
+  # Dev state
   statement {
-    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = [
-      "${local.state_bucket_arn}/envs/dev/terraform.tfstate",
-      "${local.state_bucket_arn}/envs/dev/terraform.tfstate.tflock",
-    ]
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${local.state_bucket_arn}/envs/dev/terraform.tfstate"]
+  }
+
+  # Only the lock needs deletion on unlock.
+  statement {
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${local.state_bucket_arn}/envs/dev/terraform.tfstate.tflock"]
   }
 
   # App tables (and their indexes).

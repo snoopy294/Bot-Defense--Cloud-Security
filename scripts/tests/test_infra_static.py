@@ -131,10 +131,16 @@ def test_state_locking_uses_s3_lock_files():
     outputs = (ROOT / "infra/bootstrap/outputs.tf").read_text(encoding="utf-8")
     assert "use_lockfile   = true" in outputs and "dynamodb" not in outputs
     assert "lock table" not in (ROOT / "README.md").read_text(encoding="utf-8").lower()
-    # The deploy role may write the dev lock file, and nothing else beside the dev state.
-    state = [s for s in _policy_statements("infra/envs/foundation/main.tf", "deploy") if '"s3:PutObject"' in s]
-    keys = set(re.findall(r'"\$\{local\.state_bucket_arn\}/([^"]+)"', state[0]))
+    statements = _policy_statements("infra/envs/foundation/main.tf", "deploy")
+    deletes = [s for s in statements if '"s3:DeleteObject"' in s]
+    assert len(deletes) == 1
+    state = "\n".join(s for s in statements if '"s3:PutObject"' in s)
+    keys = set(re.findall(r'"\$\{local\.state_bucket_arn\}/([^"]+)"', state))
     assert keys == {"envs/dev/terraform.tfstate", "envs/dev/terraform.tfstate.tflock"}, keys
+    prefix = r'resources\s*=\s*\[\s*"\$\{local\.state_bucket_arn\}/envs/dev/terraform\.tfstate'
+    assert re.search(prefix + r'\.tflock"\s*\]', deletes[0])
+    assert any(re.search(prefix + r'"\s*\]', s) and
+               re.search(r'actions\s*=\s*\["s3:GetObject", "s3:PutObject"\]', s) for s in statements)
 
 
 def _variable_block(path: str, name: str) -> str:
@@ -329,9 +335,19 @@ def test_deploy_policy_scoping():
     services = set(re.findall(r'"([a-z]+\.amazonaws\.com)"', passrole[0]))
     assert services == {"lambda.amazonaws.com", "firehose.amazonaws.com", "logs.amazonaws.com"}, services
     text = "\n".join(statements)
-    # (c) state objects: the dev state key only.
+    # (c) Both dev objects need writes, but only the lock can be deleted.
     state = [s for s in statements if '"s3:PutObject"' in s and "state_bucket_arn" in s]
-    assert len(state) == 1 and '"${local.state_bucket_arn}/envs/dev/terraform.tfstate"' in state[0]
+    key = "${local.state_bucket_arn}/envs/dev/terraform.tfstate"
+    grants = {}
+    for statement in state:
+        resource = re.search(r'resources\s*=\s*\[\s*"([^"]+)"\s*\]', statement)
+        assert resource, statement
+        grants[resource.group(1)] = set(re.findall(r'"(s3:[^"]+)"', statement))
+    assert len(state) == 2
+    assert grants == {
+        key: {"s3:GetObject", "s3:PutObject"},
+        key + ".tflock": {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
+    }
     assert '"${local.state_bucket_arn}/*"' not in text
 
     def writes(prefix):
@@ -408,6 +424,11 @@ def test_plan_role_is_read_only_and_main_only():
     denies = "\n".join(_policy_statements(path, "plan_permissions"))
     for action in ("ssm:GetParameter*", "dynamodb:Scan", "s3:GetObject*", "s3:PutObject", "kms:Encrypt"):
         assert f'"{action}"' in denies, action
+    log_actions = {"logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery",
+                   "logs:GetQueryResults", "logs:StartLiveTail", "logs:Unmask"}
+    assert any(re.search(r'effect\s*=\s*"Deny"', s) and re.search(r'resources\s*=\s*\["\*"\]', s)
+               and log_actions <= set(re.findall(r'"(logs:\w+)"', s))
+               for s in _policy_statements(path, "plan_permissions"))
     # The only allow beyond ReadOnlyAccess ∩ boundary: decrypting state with the state key.
     allows = [s for s in _policy_statements(path, "plan_permissions") if not re.search(r'effect\s*=\s*"Deny"', s)]
     assert len(allows) == 1 and 'resources = [var.state_kms_key_arn]' in allows[0], allows
