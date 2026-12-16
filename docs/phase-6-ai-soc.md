@@ -117,10 +117,13 @@ acceptance -> raw export -> teardown -> bulk analysis (after the credit answer).
    (`--start/--end`: keep incidents whose window overlaps the span; controls are anchored inside it.
    Label-free: the span comes from run manifests' `started_at`/`finished_at`.)
 2. `python -m soc.analyst.run --incidents soc/out/<name> (--raw <raw dir> | --live) --config naive|marked|full --model-id <profile id> --max-spend-usd <this run's budget, <=10> [--max-tool-calls 8] [--guardrail-id ... --guardrail-version ...] [--limit N] [--profile botdef-analyst] --output soc/out/<run>`
-   (`--max-spend-usd` is the run's own budget; the phase total, every `usage.json` under `soc/out`
-   plus this run, is also held to 10 USD. Each paid call is checked first against its worst case,
-   and `usage.json` is rewritten after every call, so a killed run's spend still counts. With
-   `--raw`, the run refuses before any spend if a listed session is missing from the export.)
+   The ledger estimates spend and cannot enforce a hard cap. Run one analyst run at a time
+   because the CLI reads prior spend under `soc/out` once at startup. Before each paid call it
+   checks the worst case against `--max-spend-usd` and the 10 USD phase budget, then rewrites
+   `usage.json` after the call. Missing or invalid usage is charged at worst case for each
+   affected field. `usage_estimated` counts calls that needed an estimate. The AWS bill is
+   the final authority. With `--raw`, the run refuses before spending if a listed session
+   is missing from the export.
 3. `python -m soc.evaluate rules --raw <raw> --joins <joins...> --output <dir>`;
    `python -m soc.evaluate analyst --runs <run dirs, first of each config = primary> --incidents <dir> --raw <raw> --joins <joins...> --corpus adversary/payloads/injection.json --output <dir>`
 4. `python -m soc.calibrate --raw <raw> --joins <joins...> --output <dir>`; `python -m soc.approve <reports dir> --profile botdef [--decisions <file>]` (refuses when the STS operator is unknown, unless `--allow-unknown-operator`)

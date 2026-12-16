@@ -591,11 +591,45 @@ def test_valueerror_from_client_is_internal_error_and_run_continues(tmp_path, pr
     assert json.loads((out / "usage.json").read_text())["input_tokens"] == 40
 
 
-def test_malformed_usage_value_is_internal_error():
-    bad = final_turn(report_json(()))
-    bad["usage"] = {"inputTokens": "lots"}
-    _, (report, _, _) = run([bad])
-    assert report["failure"] == "internal_error:ValueError"
+def test_missing_usage_charged_as_worst_case():
+    from soc.analyst import spend
+
+    turn = final_turn(report_json(()))
+    del turn["usage"]
+    fake, (_, _, usage) = run([turn], max_tokens=312)
+    call = fake.calls[0]
+    estimate = spend.est_tokens({"system": call["system"], "messages": call["messages"],
+                                 "tools": call["toolConfig"]["tools"]})
+    assert usage["input_tokens"] == estimate > 0
+    assert usage["output_tokens"] == call["inferenceConfig"]["maxTokens"] == 312
+    assert usage["usage_estimated"] == 1
+
+
+def test_partial_usage_charged_as_worst_case():
+    turn = final_turn(report_json(()))
+    turn["usage"] = {"inputTokens": 10}
+    _, (_, _, usage) = run([turn], max_tokens=400)
+    assert usage["input_tokens"] == 10
+    assert usage["output_tokens"] == 400
+    assert usage["usage_estimated"] == 1
+
+
+def test_reported_usage_not_marked_estimated():
+    _, (_, _, usage) = run([final_turn(report_json(()))])
+    assert usage["usage_estimated"] == 0
+
+
+def test_malformed_usage_charged_once(tmp_path, pricing):
+    inc_dir, out = write_incidents(tmp_path)
+    bad = final_turn(report_json((), iid="i1", verdict="human"))
+    bad["usage"] = {"inputTokens": "lots", "outputTokens": False}
+    fake = FakeBedrock([bad])
+    assert main(base_args(inc_dir, out), bedrock=fake, out_root=tmp_path / "root") == 0
+    usage = json.loads((out / "usage.json").read_text())
+    assert usage["input_tokens"] > 0
+    assert usage["output_tokens"] == fake.calls[0]["inferenceConfig"]["maxTokens"]
+    assert usage["usage_estimated"] == usage["per_incident"][0]["usage_estimated"] == 1
+    assert usage["spent_usd"] > 0
 
 
 def test_missing_guardrail_fails_fast_before_any_call(tmp_path, pricing):

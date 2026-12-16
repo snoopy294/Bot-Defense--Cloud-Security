@@ -82,7 +82,7 @@ def analyze_incident(incident: dict, *, bedrock, store, incidents: dict, config:
         raise ValueError("config 'full' needs a guardrail (id, version)")
     transcript: list[dict] = []
     usage = {"input_tokens": 0, "output_tokens": 0, "converse_calls": 0,
-             "tool_calls": 0, "guardrail_text_units": 0}
+             "tool_calls": 0, "guardrail_text_units": 0, "usage_estimated": 0}
     if budget is not None:
         budget.begin(usage)
     try:
@@ -126,10 +126,9 @@ def _analyze(incident, transcript, usage, *, bedrock, store, incidents, config, 
         return finish(SPEND_CAP)
 
     while True:
+        estimate = spend.est_tokens({"system": system, "messages": messages, "tools": specs})
         if budget is not None:
-            worst = budget.converse_worst(
-                spend.est_tokens({"system": system, "messages": messages, "tools": specs}),
-                max_tokens)
+            worst = budget.converse_worst(estimate, max_tokens)
             if not budget.allows(worst):
                 return refuse("converse", worst)
         try:
@@ -140,16 +139,25 @@ def _analyze(incident, transcript, usage, *, bedrock, store, incidents, config, 
         except Exception as exc:
             return finish(f"bedrock_error:{_service_error(exc)}")
         usage["converse_calls"] += 1
-        u = resp.get("usage") or {}
-        usage["input_tokens"] += int(u.get("inputTokens") or 0)
-        usage["output_tokens"] += int(u.get("outputTokens") or 0)
+        reported = resp.get("usage")
+        if not isinstance(reported, dict):
+            reported = {}
+        inputs, outputs = reported.get("inputTokens"), reported.get("outputTokens")
+        estimated = type(inputs) is not int or type(outputs) is not int
+        if type(inputs) is not int:
+            inputs = estimate
+        if type(outputs) is not int:
+            outputs = max_tokens
+        usage["usage_estimated"] += int(estimated)
+        usage["input_tokens"] += inputs
+        usage["output_tokens"] += outputs
         if budget is not None:
             budget.record()
         stop = resp.get("stopReason")
         message = (resp.get("output") or {}).get("message") or {"role": "assistant", "content": []}
         blocks = message.get("content") or []
-        log("model_turn", stop_reason=stop, input_tokens=int(u.get("inputTokens") or 0),
-            output_tokens=int(u.get("outputTokens") or 0))
+        log("model_turn", stop_reason=stop, input_tokens=inputs, output_tokens=outputs,
+            usage_estimated=estimated)
         calls = [b["toolUse"] for b in blocks if isinstance(b, dict) and "toolUse" in b]
 
         if stop == "tool_use" and calls:
@@ -347,7 +355,7 @@ def main(argv=None, *, bedrock=None, athena=None, out_root: Path | None = None) 
                                                                 sort_keys=True)),
                    **code_version()}]
     reports, per_incident = [], []
-    totals = {"input_tokens": 0, "output_tokens": 0, "guardrail_text_units": 0}
+    totals = {"input_tokens": 0, "output_tokens": 0, "guardrail_text_units": 0, "usage_estimated": 0}
     state = {"stopped": None, "final": False}
 
     def usage_doc(budget: spend.Budget) -> bytes:
@@ -400,7 +408,7 @@ def main(argv=None, *, bedrock=None, athena=None, out_root: Path | None = None) 
         (args.output / "checksums.txt").write_bytes("".join(
             f"{_sha256(args.output / n)}  {n}\n" for n in names).encode())
     print(json.dumps({"analyzed": len(reports), "spent_usd": round(budget.spent(), 6),
-                      "stopped": state["stopped"]}))
+                      "usage_estimated": totals["usage_estimated"], "stopped": state["stopped"]}))
     return 0
 
 
