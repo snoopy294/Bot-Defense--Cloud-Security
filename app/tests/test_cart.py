@@ -128,3 +128,44 @@ def test_invalid_idempotency_key_rejected(tables):
         assert result["statusCode"] == 400, key
         assert json.loads(result["body"]) == {"error": "invalid_idempotency_key"}
     assert _stock_of(tables, "prod-1") == 5
+
+
+NOW = 1_800_000_000
+
+
+def _retry_hold(tables, monkeypatch, ttl: int | None) -> tuple[str, dict]:
+    monkeypatch.setattr("cart.handler.time.time", lambda: NOW)
+    _seed(tables, drop_at=NOW - 10, stock=5)
+    first = handler(_keyed("prod-1", "retry-abc"), None)
+    assert first["statusCode"] == 201
+    rid = json.loads(first["body"])["reservation_id"]
+    table = tables.Table("Reservations")
+    key = {"reservation_id": rid}
+    if ttl is None:
+        table.delete_item(Key=key)
+    else:
+        table.update_item(Key=key, UpdateExpression="SET #t = :t",
+                          ExpressionAttributeNames={"#t": "ttl"},
+                          ExpressionAttributeValues={":t": ttl})
+    return rid, handler(_keyed("prod-1", "retry-abc"), None)
+
+
+def test_replay_one_second_before_expiry_succeeds(tables, monkeypatch):
+    rid, result = _retry_hold(tables, monkeypatch, NOW + 1)
+    assert result["statusCode"] == 201
+    assert json.loads(result["body"])["reservation_id"] == rid
+    assert _stock_of(tables, "prod-1") == 4
+
+
+def test_replay_at_exact_expiry_is_expired(tables, monkeypatch):
+    _, result = _retry_hold(tables, monkeypatch, NOW)
+    assert result["statusCode"] == 410
+    assert json.loads(result["body"]) == {"error": "expired"}
+    assert _stock_of(tables, "prod-1") == 4
+
+
+def test_replay_after_ttl_deletion_creates_new_hold(tables, monkeypatch):
+    rid, result = _retry_hold(tables, monkeypatch, None)
+    assert result["statusCode"] == 201
+    assert json.loads(result["body"])["reservation_id"] == rid
+    assert _stock_of(tables, "prod-1") == 3

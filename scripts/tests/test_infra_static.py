@@ -576,3 +576,17 @@ def test_analyst_pricing_has_profile_entries_with_no_invented_prices():
         assert entry["input_per_1k"] is None and entry["output_per_1k"] is None, profile
         assert "owner checkpoint" in entry["_source"]
     assert "PLACEHOLDER_MODEL_ID_FILLED_IN_TASK_9" not in data["models"]
+
+
+def test_cart_role_can_read_reservations_for_replay():
+    # app/cart/handler.py::_replay calls get_item on the reservations table.
+    policy = _resource_block("infra/modules/app/iam.tf", "aws_iam_role_policy", "cart")
+    statements = re.findall(r"\{[^{}]*Resource\s*=\s*aws_dynamodb_table\.reservations\.arn\s*\}", policy)
+    assert len(statements) == 1 and re.search(r'Effect\s*=\s*"Allow"', statements[0])
+    assert _cart_actions(statements[0]) == ["dynamodb:PutItem", "dynamodb:GetItem"]
+    assert "aws_dynamodb_table.orders" not in policy
+
+
+def _cart_actions(statement: str) -> list[str]:
+    actions = re.search(r"Action\s*=\s*\[([^]]+)\]", statement).group(1)
+    return re.findall(r'"([^"]+)"', actions)

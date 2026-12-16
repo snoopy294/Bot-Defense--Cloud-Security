@@ -67,7 +67,7 @@ def _replay(reservation_id: str, now: int, *, start: float, session_id: str, pro
     if not item or item.get("session_id") != session_id or item.get("product_id") != product_id:
         return _deny(409, "idempotency_conflict", start=start, session_id=session_id,
                      product_id=product_id, request_id=request_id)
-    if int(item["ttl"]) < now:
+    if int(item["ttl"]) <= now:
         return _deny(410, "expired", start=start, session_id=session_id,
                      product_id=product_id, request_id=request_id)
     result = json_response(201, {"reservation_id": reservation_id})

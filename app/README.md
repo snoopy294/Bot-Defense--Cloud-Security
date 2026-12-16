@@ -10,10 +10,13 @@ The thing we defend: a tiny limited-stock store (Lambda + API Gateway + DynamoDB
   to a server-generated ID; these are anonymous shopping sessions, not user accounts.
 - `POST /cart` accepts `{ "product_id": "..." }`. Inventory decrement and reservation
   creation commit together. To retry safely, send an `Idempotency-Key` header (1-64 chars,
-  `[A-Za-z0-9_-]`): a repeat with the same key in the same session returns the same
+  `[A-Za-z0-9_-]`): while the hold is live (now < `ttl`), a retry in the same session
+  with the same key and product returns the same
   `reservation_id` (201) without taking more stock, even if the product has since sold out;
   the same key for a different product returns 409 `idempotency_conflict`, and a replay of an
-  expired reservation returns 410. Without the header every call is a new reservation.
+  expired reservation returns 410 starting at `ttl`. Once DynamoDB TTL deletes the item,
+  the same key can create a new hold if stock and limits allow. Without the header every
+  call is a new reservation.
 - `POST /checkout` accepts `{ "reservation_id": "..." }`. Consumption and order creation
   commit together. Repeating checkout for the same reservation and session returns the
   same order ID, including after reservation cleanup. A transaction conflict returns 409
