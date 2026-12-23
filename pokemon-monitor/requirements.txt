@@ -1,5 +1,5 @@
 requests>=2.34.2
-PyYAML>=6.0.4
+PyYAML>=6.0.5
 
 # Optional: only needed if you enable the real-browser transport
 # (browser.enabled in config). After installing, run: playwright install chromium
